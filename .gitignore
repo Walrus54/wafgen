@@ -1,0 +1,9 @@
+/wafcurs
+/whitelist.conf
+*.pcap
+*.pcapng
+*.out
+*.test
+.idea/
+.vscode/
+.claude/
