@@ -10,6 +10,8 @@ import (
 	"syscall"
 
 	"github.com/walrus/wafcurs/internal/application/pipeline"
+	"github.com/walrus/wafcurs/internal/application/templater"
+	"github.com/walrus/wafcurs/internal/domain/port"
 	"github.com/walrus/wafcurs/internal/infrastructure/exporter"
 	"github.com/walrus/wafcurs/internal/infrastructure/httpparse"
 	"github.com/walrus/wafcurs/internal/infrastructure/inference"
@@ -25,10 +27,12 @@ func main() {
 
 func run() error {
 	var (
-		in     = flag.String("in", "", "input pcap file (required)")
-		out    = flag.String("out", "whitelist.conf", "output SecRule file")
-		bpf    = flag.String("bpf", "tcp", "BPF filter applied to the pcap")
-		ruleID = flag.Int("rule-id", 1000000, "first SecRule id")
+		in          = flag.String("in", "", "input pcap file (required)")
+		out         = flag.String("out", "whitelist.conf", "output SecRule file")
+		bpf         = flag.String("bpf", "tcp", "BPF filter applied to the pcap")
+		ruleID      = flag.Int("rule-id", 1000000, "first SecRule id")
+		noTemplate  = flag.Bool("no-template", false, "disable path templater stage")
+		minTplGroup = flag.Int("template-min", 3, "minimum sibling profiles to merge into a template")
 	)
 	flag.Parse()
 	if *in == "" {
@@ -42,16 +46,22 @@ func run() error {
 	}
 	defer dst.Close()
 
-	// Cancel the whole pipeline on SIGINT/SIGTERM so partial output is still
-	// flushed by the exporter's deferred Flush.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	var tpl port.PathTemplater
+	if !*noTemplate {
+		t := templater.New()
+		t.MinGroupSize = *minTplGroup
+		tpl = t
+	}
 
 	p := &pipeline.Pipeline{
 		Source:    pcap.NewFileSource(*in, *bpf),
 		Assembler: pcap.NewAssembler(),
 		Extractor: httpparse.NewExtractor(),
 		Profiler:  profiler.New(),
+		Templater: tpl,
 		Engine:    inference.New(),
 		Exporter:  exporter.New(*ruleID),
 	}
