@@ -62,6 +62,12 @@ func (s *SecRule) write(dst io.Writer, rules []*model.EndpointRules) error {
 			r.Key.Method, id, s.Phase, escapeMsg(r.Key.Endpoint), s.Severity)
 		id++
 
+		if len(r.AllowedContentTypes) > 0 {
+			fmt.Fprintf(w, "SecRule REQUEST_HEADERS:Content-Type \"!@within %s\" \"id:%d,phase:1,deny,log,msg:'wafcurs: unexpected content-type for %s %s',severity:%s\"\n",
+				strings.Join(r.AllowedContentTypes, " "), id, r.Key.Method, escapeMsg(r.Key.Endpoint), s.Severity)
+			id++
+		}
+
 		for _, c := range r.Constraints {
 			id = s.emitConstraint(w, c, r.Key, id)
 		}

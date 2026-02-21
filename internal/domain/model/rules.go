@@ -24,6 +24,7 @@ type Constraint struct {
 
 // EndpointRules is what the exporter writes out: one block per endpoint.
 type EndpointRules struct {
-	Key         EndpointKey
-	Constraints []Constraint
+	Key                 EndpointKey
+	Constraints         []Constraint
+	AllowedContentTypes []string // empty → no content-type guard emitted
 }

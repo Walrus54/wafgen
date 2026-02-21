@@ -51,10 +51,11 @@ func (s ParamSource) String() string {
 // ParsedRequest is the post-extraction view: structural fields the profiler
 // keys on (Method+Endpoint) plus the flat parameter list it aggregates.
 type ParsedRequest struct {
-	Method     string
-	Endpoint   string // path with numeric / uuid segments collapsed
-	RawPath    string
-	Parameters []Parameter
+	Method      string
+	Endpoint    string // path with numeric / uuid segments collapsed
+	RawPath     string
+	ContentType string // canonical media type, lowercased, no parameters
+	Parameters  []Parameter
 }
 
 type Parameter struct {

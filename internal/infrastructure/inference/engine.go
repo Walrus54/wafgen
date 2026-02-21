@@ -25,11 +25,6 @@ var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 
 func (e *Engine) Infer(_ context.Context, prof *model.EndpointProfile) (*model.EndpointRules, error) {
 	out := &model.EndpointRules{Key: prof.Key}
-	keys := make([]string, 0, len(prof.Parameters))
-	for k := range prof.Parameters {
-		keys = append(keys, fmt.Sprintf("%d|%s", k.Source, k.Name))
-	}
-	sort.Strings(keys) // determinism: same profile → same rule order
 
 	for _, pp := range prof.Parameters {
 		c := e.constraintFor(pp)
@@ -42,6 +37,14 @@ func (e *Engine) Infer(_ context.Context, prof *model.EndpointProfile) (*model.E
 		}
 		return out.Constraints[i].ParamName < out.Constraints[j].ParamName
 	})
+
+	// Allowed content-types: every value observed at least once during
+	// training is permitted. Sorted for deterministic output.
+	for ct := range prof.ContentTypes {
+		out.AllowedContentTypes = append(out.AllowedContentTypes, ct)
+	}
+	sort.Strings(out.AllowedContentTypes)
+
 	return out, nil
 }
 

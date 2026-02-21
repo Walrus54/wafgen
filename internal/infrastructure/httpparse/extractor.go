@@ -84,19 +84,20 @@ func parse(req *model.HTTPRequest) *model.ParsedRequest {
 	if req == nil || req.URL == nil {
 		return nil
 	}
+	ct := canonicalContentType(req.Header.Get("Content-Type"))
 	out := &model.ParsedRequest{
-		Method:   req.Method,
-		Endpoint: normalisePath(req.URL.Path),
-		RawPath:  req.URL.Path,
+		Method:      req.Method,
+		Endpoint:    normalisePath(req.URL.Path),
+		RawPath:     req.URL.Path,
+		ContentType: ct,
 	}
 	for k, vs := range req.URL.Query() {
 		for _, v := range vs {
 			out.Parameters = append(out.Parameters, model.Parameter{Name: k, Value: v, Source: model.ParamQuery})
 		}
 	}
-	ct := req.Header.Get("Content-Type")
 	switch {
-	case strings.HasPrefix(ct, "application/x-www-form-urlencoded"):
+	case ct == "application/x-www-form-urlencoded":
 		if vals, err := url.ParseQuery(string(req.Body)); err == nil {
 			for k, vs := range vals {
 				for _, v := range vs {
@@ -104,10 +105,22 @@ func parse(req *model.HTTPRequest) *model.ParsedRequest {
 				}
 			}
 		}
-	case strings.HasPrefix(ct, "application/json"):
+	case ct == "application/json":
 		flattenJSON(bytes.NewReader(req.Body), "", &out.Parameters)
 	}
 	return out
+}
+
+// canonicalContentType strips parameters and lowercases the media type so
+// "Application/JSON; charset=utf-8" and "application/json" share a profile.
+func canonicalContentType(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if i := strings.IndexByte(raw, ';'); i >= 0 {
+		raw = raw[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(raw))
 }
 
 func flattenJSON(r *bytes.Reader, prefix string, dst *[]model.Parameter) {
@@ -129,8 +142,9 @@ func walk(prefix string, v any, dst *[]model.Parameter) {
 			walk(key, vv, dst)
 		}
 	case []any:
+		// Coraza-style array wildcard — every element shares one constraint.
 		for _, vv := range t {
-			walk(prefix+"[]", vv, dst)
+			walk(prefix+"[*]", vv, dst)
 		}
 	default:
 		*dst = append(*dst, model.Parameter{Name: prefix, Value: stringify(t), Source: model.ParamJSON})

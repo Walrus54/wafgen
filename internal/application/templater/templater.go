@@ -178,6 +178,9 @@ func mergeProfiles(key model.EndpointKey, members []*model.EndpointProfile) *mod
 	merged := model.NewEndpointProfile(key)
 	for _, m := range members {
 		merged.Hits += m.Hits
+		for ct, n := range m.ContentTypes {
+			merged.ContentTypes[ct] += n
+		}
 		for id, pp := range m.Parameters {
 			existing, ok := merged.Parameters[id]
 			if !ok {

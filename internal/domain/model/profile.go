@@ -19,9 +19,10 @@ type ParameterProfile struct {
 
 // EndpointProfile aggregates every ParsedRequest sharing an EndpointKey.
 type EndpointProfile struct {
-	Key        EndpointKey
-	Hits       uint64
-	Parameters map[paramID]*ParameterProfile
+	Key          EndpointKey
+	Hits         uint64
+	Parameters   map[paramID]*ParameterProfile
+	ContentTypes map[string]uint64 // observed content-types → hit count
 }
 
 type paramID struct {
@@ -30,11 +31,18 @@ type paramID struct {
 }
 
 func NewEndpointProfile(k EndpointKey) *EndpointProfile {
-	return &EndpointProfile{Key: k, Parameters: map[paramID]*ParameterProfile{}}
+	return &EndpointProfile{
+		Key:          k,
+		Parameters:   map[paramID]*ParameterProfile{},
+		ContentTypes: map[string]uint64{},
+	}
 }
 
 func (p *EndpointProfile) Observe(req *ParsedRequest) {
 	p.Hits++
+	if req.ContentType != "" {
+		p.ContentTypes[req.ContentType]++
+	}
 	seen := make(map[paramID]struct{}, len(req.Parameters))
 	for _, param := range req.Parameters {
 		id := paramID{Source: param.Source, Name: param.Name}
