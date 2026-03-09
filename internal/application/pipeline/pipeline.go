@@ -22,6 +22,14 @@ type Pipeline struct {
 	Engine          port.InferenceEngine
 	Exporter        port.Exporter
 	InferenceWorker int
+
+	// Optional hooks let the CLI splice cross-cutting concerns (coverage,
+	// metrics, debug taps) into the pipeline without forcing the orchestrator
+	// to know about them. Each hook receives a channel and returns one — pass
+	// the input through unchanged to disable a hook.
+	OnParsedRequests func(context.Context, <-chan *model.ParsedRequest) <-chan *model.ParsedRequest
+	OnRules          func(context.Context, <-chan *model.EndpointRules) <-chan *model.EndpointRules
+	AfterExport      func(context.Context) error
 }
 
 func (p *Pipeline) Run(ctx context.Context, dst io.Writer) error {
@@ -37,6 +45,9 @@ func (p *Pipeline) Run(ctx context.Context, dst io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("extract: %w", err)
 	}
+	if p.OnParsedRequests != nil {
+		parsed = p.OnParsedRequests(ctx, parsed)
+	}
 	profiles, err := p.Profiler.Profile(ctx, parsed)
 	if err != nil {
 		return fmt.Errorf("profile: %w", err)
@@ -50,7 +61,16 @@ func (p *Pipeline) Run(ctx context.Context, dst io.Writer) error {
 	}
 
 	rules := p.inferStage(ctx, profiles)
-	return p.Exporter.Export(ctx, rules, dst)
+	if p.OnRules != nil {
+		rules = p.OnRules(ctx, rules)
+	}
+	if err := p.Exporter.Export(ctx, rules, dst); err != nil {
+		return err
+	}
+	if p.AfterExport != nil {
+		return p.AfterExport(ctx)
+	}
+	return nil
 }
 
 // inferStage fans profiles into N workers so regex synthesis can use every

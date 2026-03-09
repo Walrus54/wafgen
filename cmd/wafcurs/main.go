@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/walrus/wafcurs/internal/application/coverage"
 	"github.com/walrus/wafcurs/internal/application/pipeline"
 	"github.com/walrus/wafcurs/internal/application/templater"
 	"github.com/walrus/wafcurs/internal/domain/port"
@@ -27,12 +28,14 @@ func main() {
 
 func run() error {
 	var (
-		in          = flag.String("in", "", "input pcap file (required)")
-		out         = flag.String("out", "whitelist.conf", "output SecRule file")
-		bpf         = flag.String("bpf", "tcp", "BPF filter applied to the pcap")
-		ruleID      = flag.Int("rule-id", 1000000, "first SecRule id")
-		noTemplate  = flag.Bool("no-template", false, "disable path templater stage")
-		minTplGroup = flag.Int("template-min", 3, "minimum sibling profiles to merge into a template")
+		in           = flag.String("in", "", "input pcap file (required)")
+		out          = flag.String("out", "whitelist.conf", "output SecRule file")
+		bpf          = flag.String("bpf", "tcp", "BPF filter applied to the pcap")
+		ruleID       = flag.Int("rule-id", 1000000, "first SecRule id")
+		noTemplate   = flag.Bool("no-template", false, "disable path templater stage")
+		minTplGroup  = flag.Int("template-min", 3, "minimum sibling profiles to merge into a template")
+		holdout      = flag.Float64("coverage-holdout", 0, "fraction of requests reserved for coverage validation (0..0.5)")
+		coverageFile = flag.String("coverage-report", "coverage.txt", "coverage report path (used when -coverage-holdout > 0)")
 	)
 	flag.Parse()
 	if *in == "" {
@@ -65,5 +68,19 @@ func run() error {
 		Engine:    inference.New(),
 		Exporter:  exporter.New(*ruleID),
 	}
+
+	if *holdout > 0 {
+		reportFile, err := os.Create(*coverageFile)
+		if err != nil {
+			return fmt.Errorf("create coverage report %q: %w", *coverageFile, err)
+		}
+		defer reportFile.Close()
+
+		runner := coverage.New(coverage.Config{HoldoutFraction: *holdout, Report: reportFile})
+		p.OnParsedRequests = runner.SplitChannel
+		p.OnRules = runner.CollectRules
+		p.AfterExport = runner.Validate
+	}
+
 	return p.Run(ctx, dst)
 }
