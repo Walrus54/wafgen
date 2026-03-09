@@ -18,6 +18,7 @@ type Pipeline struct {
 	Assembler       port.StreamAssembler
 	Extractor       port.RequestExtractor
 	Profiler        port.Profiler
+	Templater       port.PathTemplater // optional; nil disables the stage
 	Engine          port.InferenceEngine
 	Exporter        port.Exporter
 	InferenceWorker int
@@ -39,6 +40,13 @@ func (p *Pipeline) Run(ctx context.Context, dst io.Writer) error {
 	profiles, err := p.Profiler.Profile(ctx, parsed)
 	if err != nil {
 		return fmt.Errorf("profile: %w", err)
+	}
+
+	if p.Templater != nil {
+		profiles, err = p.Templater.Template(ctx, profiles)
+		if err != nil {
+			return fmt.Errorf("template: %w", err)
+		}
 	}
 
 	rules := p.inferStage(ctx, profiles)
