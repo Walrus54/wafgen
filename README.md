@@ -1,124 +1,125 @@
 # wafcurs
 
-`wafcurs` is a CLI tool that synthesises a **positive security model**
-(whitelist) for the [Coraza WAF](https://coraza.io) from captured HTTP
-traffic. Feed it a `.pcap` of clean traffic behind your reverse proxy and it
-emits a `whitelist.conf` containing strict per-endpoint `SecRule` directives.
+`wafcurs` — CLI-инструмент, который синтезирует **позитивную модель безопасности**
+(whitelist) для [Coraza WAF](https://coraza.io) из захваченного HTTP-трафика.
+На входе — `.pcap` с чистым трафиком позади reverse proxy, на выходе —
+`whitelist.conf` со строгими `SecRule`-директивами для каждого эндпоинта.
 
-The pipeline is **offline, deterministic, and streaming**: identical input
-PCAPs produce byte-identical output across runs, there are no LLMs in the
-loop, and a 50 GB capture uses the same RAM as a 50 MB one.
+Pipeline **офлайновый, детерминированный, стримовый**: одинаковые входные
+PCAP'ы порождают побайтово идентичный вывод между запусками, LLM в процессе
+нет, capture на 50 GB занимает столько же RAM, сколько и на 50 MB.
 
-## What's implemented
+## Что реализовано
 
-### Network ingestion
+### Сетевой ingestion
 
-- `gopacket` packet source with lazy decode + no-copy buffer sharing
-- TCP reassembly via `tcpassembly`, one consumer goroutine per flow
-- Bounded per-stream HTTP body read (1 MiB cap) — adversarial uploads can't
-  pin memory
-- Periodic `FlushOlderThan` reaps half-open flows on long captures
-- Optional BPF filter (`--bpf`) applied at the libpcap level
+- Packet source на `gopacket` с lazy decode и no-copy буферами
+- TCP-реассемблирование через `tcpassembly`, по одной consumer-горутине на
+  flow
+- Ограничение чтения body на стрим (1 MiB) — adversarial uploads не могут
+  выжрать память
+- Периодический `FlushOlderThan` чистит half-open flows на долгих
+  capture'ах
+- Опциональный BPF-фильтр (`--bpf`) применяется на уровне libpcap
 
-### Request extraction
+### Извлечение запроса
 
-- Query parameters from `URL.RawQuery`
+- Query-параметры из `URL.RawQuery`
 - Form bodies (`application/x-www-form-urlencoded`)
-- Recursive JSON flattening with Coraza-style paths (`user.email`,
+- Рекурсивное флаттенирование JSON с Coraza-style путями (`user.email`,
   `tags[*]`)
-- Headers — configurable allowlist (User-Agent, Accept, Accept-Language,
-  Accept-Encoding, Content-Type, Authorization, Referer, Origin) plus every
-  `X-*` header
-- Cookies via `http.Request.Cookies()` → one parameter per cookie
-- Canonical Content-Type (strips `; charset=…`, lowercased)
-- Streaming path normalisation: `/users/123 → /users/{id}`,
+- Headers — конфигурируемый allowlist (User-Agent, Accept, Accept-Language,
+  Accept-Encoding, Content-Type, Authorization, Referer, Origin) плюс все
+  `X-*` headers
+- Cookies через `http.Request.Cookies()` → один параметр на cookie
+- Канонический Content-Type (убирает `; charset=…`, lowercase)
+- Стримовая нормализация путей: `/users/123 → /users/{id}`,
   `/items/<uuid>/edit → /items/{uuid}/edit`
 
-### Endpoint profiling
+### Профайлинг эндпоинтов
 
-- Aggregation by `(Method, Endpoint)` with bounded memory (bucket count =
-  number of distinct routes, not traffic volume)
-- Per-parameter value collection, presence tracking (`Optional` flag)
-- Per-endpoint Content-Type frequency map
-- Hit count per endpoint
+- Агрегация по `(Method, Endpoint)` с ограниченной памятью (кол-во
+  bucket'ов = число distinct route'ов, не объём трафика)
+- Сбор значений на параметр, трекинг присутствия (флаг `Optional`)
+- Map частот Content-Type'ов на эндпоинт
+- Hit count на эндпоинт
 
-### Path templating (post-aggregation)
+### Path templating (пост-агрегационный)
 
-After profiling, a second stage detects parameters that the streaming
-normaliser missed:
+После профайлера вторая стадия детектит параметры, которые не поймала
+стримовая нормализация:
 
-- `{uuid}` — canonical UUID pattern
+- `{uuid}` — канонический UUID
 - `{id}` — pure digits
-- `{hash}` — uniform-length hex
-- `{slug}` — lowercase alnum + dashes (`red-widget`)
-- `{key}` — generic `[A-Za-z0-9_-]+` when nothing tighter fits
+- `{hash}` — hex одинаковой длины
+- `{slug}` — lowercase alnum с дефисами (`red-widget`)
+- `{key}` — generic `[A-Za-z0-9_-]+`, fallback
 
-The templater groups profiles by `(Method, SegmentCount)`, greedily picks the
-segment column with the highest mergeable cardinality, and folds matching
-profiles together. Disable with `--no-template`; tune aggressiveness with
-`--template-min`.
+Templater группирует профили по `(Method, SegmentCount)`, жадно выбирает
+сегмент с максимальной cardinality, мёрджит профили под единый шаблон.
+Отключается `--no-template`, агрессивность тюнится `--template-min`.
 
 ### Inference engine
 
-Deterministic constraint synthesis with the following decision order:
+Детерминированный синтез constraint'ов в таком порядке:
 
-1. **Enum** — ≤8 distinct values → `@within asc desc admin`
-2. **UUID** — canonical UUID pattern → strict UUID regex
-3. **Integer** — pure digits → `^\d{minLen,maxLen}$`
-4. **Generic char-class** — union of observed character categories
-   (`[a-f0-9]`, `[a-zA-Z0-9_-]`, …) anchored with length bounds
+1. **Enum** — ≤8 distinct значений → `@within asc desc admin`
+2. **UUID** — канонический UUID → strict UUID regex
+3. **Integer** — только цифры → `^\d{minLen,maxLen}$`
+4. **Generic char-class** — объединение наблюдённых категорий
+   (`[a-f0-9]`, `[a-zA-Z0-9_-]`, …), anchored, с length bounds
 
-All output is sorted by `(Source, Name)` so identical profiles produce
-identical rules across runs.
+Вывод отсортирован по `(Source, Name)`, чтобы одинаковые профили давали
+одинаковые правила между запусками.
 
 ### SecRule exporter
 
-Per endpoint, emits:
+На каждый эндпоинт эмитятся:
 
 - Method guard — `SecRule REQUEST_METHOD "!@streq GET" …`
 - Content-Type guard — `SecRule REQUEST_HEADERS:Content-Type "!@within …"`
-  in phase 1 (rejects before body parsing)
-- Per-parameter `!@rx` or `!@within` rules with correct targets:
-  - `ARGS:foo` for query / form / JSON
-  - `REQUEST_HEADERS:User-Agent` for headers
-  - `REQUEST_COOKIES:session` for cookies
+  в phase 1 (reject до парсинга body)
+- Per-parameter `!@rx` или `!@within` с правильными target'ами:
+  - `ARGS:foo` для query / form / JSON
+  - `REQUEST_HEADERS:User-Agent` для headers
+  - `REQUEST_COOKIES:session` для cookies
 
-Output is sorted by `(Endpoint, Method)`, sequential rule IDs starting from
-`--rule-id` (default `1000000`). Single-quoted message strings are escaped.
+Сортировка по `(Endpoint, Method)`, последовательные rule ID начиная с
+`--rule-id` (default `1000000`). Single quotes в msg экранируются.
 
-### Coverage validation
+### Coverage-валидация
 
-When `--coverage-holdout` is non-zero, a deterministic FNV-1a hash assigns
-each request to either the training set (default 80%) or a holdout buffer
-(20%). After the whitelist is written, the runner:
+Если `--coverage-holdout` ненулевой, детерминированный FNV-1a хэш
+распределяет каждый request на training (по умолчанию 80%) или holdout
+(20%). После записи whitelist'а runner:
 
-1. Compiles every `EndpointRules` into in-memory matchers
-   (template paths become `^/users/[^/]+/posts$` regexes, enums become hash
-   sets, regex constraints get `regexp.Compile`d)
-2. Replays the holdout buffer through the matchers
-3. Writes a per-endpoint report to `--coverage-report`: pass / fail counts
-   plus the dominant failure cause (unknown route, content-type miss, regex
+1. Компилирует каждый `EndpointRules` в in-memory matcher
+   (шаблонные пути → regex `^/users/[^/]+/posts$`, enum'ы → hash sets,
+   regex constraint'ы → `regexp.Compile`)
+2. Прогоняет holdout buffer через matcher'ы
+3. Пишет per-endpoint отчёт в `--coverage-report`: pass / fail counts,
+   доминирующая причина отказа (unknown route, content-type miss, regex
    miss, missing required field, unknown parameter)
 
-Useful for thesis evaluation — measures how strict the synthesised rules
-are against unseen-but-legitimate traffic from the same pcap.
+Полезно для тезисной оценки — мерит, насколько строги синтезированные
+правила относительно невидимого, но легитимного трафика того же pcap'а.
 
-## Build
+## Сборка
 
 ```
-sudo apt install libpcap-dev    # gopacket/pcap is a cgo wrapper
+sudo apt install libpcap-dev    # gopacket/pcap — cgo-обёртка
 go build ./cmd/wafcurs
 ```
 
-Tested on Go 1.22+, Linux. Other platforms should work as long as `libpcap`
-headers are available.
+Протестировано на Go 1.22+, Linux. Другие платформы должны работать, если
+доступны заголовки `libpcap`.
 
-## Usage
+## Использование
 
 ```
 ./wafcurs -in capture.pcap -out whitelist.conf
 
-# with templating tuned for sparse traffic and 20% coverage holdout
+# с подкрученным templating'ом для редкого трафика и 20% holdout
 ./wafcurs -in capture.pcap \
           -out whitelist.conf \
           -template-min 5 \
@@ -126,64 +127,64 @@ headers are available.
           -coverage-report coverage.txt
 ```
 
-### Flags
+### Флаги
 
-| Flag                | Default          | Purpose                                                  |
-| ------------------- | ---------------- | -------------------------------------------------------- |
-| `-in`               | (required)       | input pcap / pcapng file                                 |
-| `-out`              | `whitelist.conf` | SecRule output path                                      |
-| `-bpf`              | `tcp`            | BPF filter applied at libpcap level                      |
-| `-rule-id`          | `1000000`        | first SecRule id; subsequent rules increment             |
-| `-no-template`      | `false`          | disable the path templater stage                         |
-| `-template-min`     | `3`              | minimum sibling profiles to merge into a template        |
-| `-coverage-holdout` | `0`              | fraction (0..0.5) of requests held out for validation    |
-| `-coverage-report`  | `coverage.txt`   | coverage report path (used when `-coverage-holdout > 0`) |
+| Флаг                | По умолчанию     | Назначение                                                 |
+| ------------------- | ---------------- | ---------------------------------------------------------- |
+| `-in`               | (обязателен)     | входной pcap / pcapng файл                                 |
+| `-out`              | `whitelist.conf` | путь для SecRule output                                    |
+| `-bpf`              | `tcp`            | BPF-фильтр на уровне libpcap                               |
+| `-rule-id`          | `1000000`        | первый SecRule id; дальше инкрементируется                 |
+| `-no-template`      | `false`          | выключить стадию path templater                            |
+| `-template-min`     | `3`              | минимум sibling-профилей для merge'а в шаблон              |
+| `-coverage-holdout` | `0`              | доля (0..0.5) requests, отложенных для валидации           |
+| `-coverage-report`  | `coverage.txt`   | путь для отчёта (используется при `-coverage-holdout > 0`) |
 
-## Project layout
+## Структура проекта
 
 ```
-cmd/wafcurs/                 CLI entrypoint, flag parsing, DI wiring
+cmd/wafcurs/                 CLI entrypoint, парсинг флагов, DI wiring
 internal/
   domain/
     model/                   pure data: HTTPRequest, EndpointProfile, …
-    port/                    interfaces — the only thing infrastructure
-                             may depend on inward
+    port/                    interfaces — единственное, на что
+                             infrastructure может ссылаться внутрь
   application/
-    pipeline/                stage orchestrator with optional hooks
-    templater/               post-aggregation path templating
+    pipeline/                оркестратор стадий с optional hooks
+    templater/               пост-агрегационное templating'ование путей
     coverage/                holdout split + offline matcher + report
   infrastructure/
     pcap/                    gopacket FileSource + tcpassembly driver
-    httpparse/               request → ParsedRequest with headers/cookies
+    httpparse/               request → ParsedRequest с headers/cookies
     profiler/                in-memory bucket-by-EndpointKey
-    inference/               deterministic constraint synthesis
+    inference/               детерминированный синтез constraint'ов
     exporter/                Coraza SecRule emitter
-ARCHITECTURE.md              pipeline diagram + Clean-Architecture layers
+ARCHITECTURE.md              data-flow diagram + Clean Architecture layers
 ```
 
-See `ARCHITECTURE.md` for the data-flow diagram, concurrency model, and
-error-handling contract.
+См. `ARCHITECTURE.md` для диаграммы потоков, модели concurrency и
+контракта обработки ошибок.
 
-## Tests
+## Тесты
 
 ```
 go test ./...
 ```
 
-18 tests across 11 packages cover the inference engine (enum / digit / UUID
-/ hex / alphanumeric paths + determinism), the path templater (slug / hash
-merges + MinGroupSize threshold), header & cookie extraction, JSON
-flattening with the `[*]` array convention, canonical content-type
-normalisation, coverage matcher compilation (template paths, enums,
-content-types), and an end-to-end coverage runner smoke test.
+18 тестов в 11 пакетах покрывают inference engine (enum / digit / UUID /
+hex / alphanumeric пути + детерминизм), path templater (merge'и для slug /
+hash + порог MinGroupSize), извлечение headers & cookies, JSON-флаттенинг
+с `[*]`-конвенцией для массивов, каноникализацию content-type'а,
+компиляцию matcher'ов в coverage (шаблонные пути, enum'ы, content-types) и
+end-to-end smoke test для coverage runner'а.
 
-## Status
+## Статус
 
-Production-grade for the network → SecRule path. The inference engine is
-deterministic and well-tested but uses a simple union-of-char-classes
-approach; the planned DFA-based regex generalisation (Angluin-style L\*
-or RPNI) is future work for the thesis evaluation chapter.
+Production-grade для пути network → SecRule. Inference engine
+детерминирован и покрыт тестами, но использует простой подход
+union-of-char-classes; планируемая DFA-based regex-генерализация
+(Angluin-style L\* или RPNI) — future work для evaluation-главы тезиса.
 
-## License
+## Лицензия
 
-Thesis project. Not yet licensed for redistribution.
+Тезисный проект. Лицензия для распространения пока не определена.
