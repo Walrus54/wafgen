@@ -12,6 +12,7 @@ import (
 	"github.com/walrus/wafcurs/internal/application/coverage"
 	"github.com/walrus/wafcurs/internal/application/pipeline"
 	"github.com/walrus/wafcurs/internal/application/templater"
+	"github.com/walrus/wafcurs/internal/domain/model"
 	"github.com/walrus/wafcurs/internal/domain/port"
 	"github.com/walrus/wafcurs/internal/infrastructure/exporter"
 	"github.com/walrus/wafcurs/internal/infrastructure/httpparse"
@@ -28,14 +29,16 @@ func main() {
 
 func run() error {
 	var (
-		in           = flag.String("in", "", "input pcap file (required)")
-		out          = flag.String("out", "whitelist.conf", "output SecRule file")
-		bpf          = flag.String("bpf", "tcp", "BPF filter applied to the pcap")
-		ruleID       = flag.Int("rule-id", 1000000, "first SecRule id")
-		noTemplate   = flag.Bool("no-template", false, "disable path templater stage")
-		minTplGroup  = flag.Int("template-min", 3, "minimum sibling profiles to merge into a template")
-		holdout      = flag.Float64("coverage-holdout", 0, "fraction of requests reserved for coverage validation (0..0.5)")
-		coverageFile = flag.String("coverage-report", "coverage.txt", "coverage report path (used when -coverage-holdout > 0)")
+		in            = flag.String("in", "", "input pcap file (required)")
+		out           = flag.String("out", "whitelist.conf", "output SecRule file")
+		bpf           = flag.String("bpf", "tcp", "BPF filter applied to the pcap")
+		ruleID        = flag.Int("rule-id", 1000000, "first SecRule id")
+		noTemplate    = flag.Bool("no-template", false, "disable path templater stage")
+		minTplGroup   = flag.Int("template-min", 3, "minimum sibling profiles to merge into a template")
+		holdout       = flag.Float64("coverage-holdout", 0, "fraction of requests reserved for coverage validation (0..0.5)")
+		coverageFile  = flag.String("coverage-report", "coverage.txt", "coverage report path (used when -coverage-holdout > 0)")
+		reservoirSize = flag.Int("reservoir-size", model.DefaultReservoirSize, "Vitter-R sample cap per parameter")
+		maxDistinct   = flag.Int("max-distinct", model.DefaultMaxDistinct, "cap on tracked distinct values before enum disqualification")
 	)
 	flag.Parse()
 	if *in == "" {
@@ -63,7 +66,10 @@ func run() error {
 		Source:    pcap.NewFileSource(*in, *bpf),
 		Assembler: pcap.NewAssembler(),
 		Extractor: httpparse.NewExtractor(),
-		Profiler:  profiler.New(),
+		Profiler: profiler.NewWithSampler(model.SamplerConfig{
+			ReservoirSize: *reservoirSize,
+			MaxDistinct:   *maxDistinct,
+		}),
 		Templater: tpl,
 		Engine:    inference.New(),
 		Exporter:  exporter.New(*ruleID),

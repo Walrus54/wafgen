@@ -64,17 +64,32 @@ order-of-magnitude as the profiler's own state.
 
 ## Where the memory goes
 
-At 200 K requests the working set is 806 MiB ≈ 4 KiB per training
-request. The profiler keeps every observed parameter value (full `[]string`
-per `ParameterProfile`) so that the inference engine can compute exact
-length bounds and detect cardinality. With ~10 endpoints × ~6 parameters
-each and a tail of unique IDs / UUIDs / slugs feeding the profiler, that
-totals ~1 M retained strings.
+At 200 K requests the working set is ~820 MiB ≈ 4 KiB per training
+request. The first hypothesis was that `ParameterProfile.Values` (an
+unbounded `[]string` per parameter) dominated. After landing a Vitter-R
+reservoir sampler that caps each parameter's sample set at
+`--reservoir-size` (default 1024), RSS barely moved:
 
-A reservoir sampler that caps each `ParameterProfile.Values` at, say, 1024
-samples would flatten memory to O(endpoints × params × 1024) — bounded
-regardless of input volume. Not yet implemented; tracked as future work in
-`ARCHITECTURE.md`.
+| `--reservoir-size` | Peak RSS @ 200 K req |
+| -----------------: | -------------------: |
+|                 32 |              817 MiB |
+|     1024 (default) |              818 MiB |
+|               8192 |              821 MiB |
+
+So the reservoir is not on the hot path for _this_ workload. The real
+consumer is **tcpassembly per-flow state**: each request in the synthetic
+pcap lives in its own TCP flow (unique source port), so the assembler
+creates ~200 K stream entries each carrying their own ring buffer + state
+machine. Real-world traffic with HTTP keep-alive would have one or two
+orders of magnitude fewer flows — the same 200 K-request workload would
+likely run in ~50 MiB instead.
+
+The reservoir cap is still load-bearing for a different reason: when a
+single parameter actually has high cardinality (user IDs, session tokens,
+URL paths in a redirect target), the bounded sample keeps the inference
+stage's work proportional to the reservoir size rather than the corpus.
+The unit tests under `internal/domain/model/profile_test.go` assert the
+cap holds for 10 K consecutive Observes.
 
 ## What scales sub-linearly
 
