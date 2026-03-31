@@ -1,5 +1,39 @@
 package model
 
+import (
+	"hash/fnv"
+	"math/rand"
+)
+
+// SamplerConfig bounds the memory footprint of a profile. ReservoirSize caps
+// how many distinct value samples each parameter retains for char-class /
+// regex inference; MaxDistinct caps the exact-distinct-value set used for
+// enum detection. Both default to sensible values when the zero struct is
+// passed.
+type SamplerConfig struct {
+	ReservoirSize int // 0 → DefaultReservoirSize
+	MaxDistinct   int // 0 → DefaultMaxDistinct
+}
+
+const (
+	DefaultReservoirSize = 1024
+	DefaultMaxDistinct   = 16
+)
+
+func (c SamplerConfig) reservoirSize() int {
+	if c.ReservoirSize <= 0 {
+		return DefaultReservoirSize
+	}
+	return c.ReservoirSize
+}
+
+func (c SamplerConfig) maxDistinct() int {
+	if c.MaxDistinct <= 0 {
+		return DefaultMaxDistinct
+	}
+	return c.MaxDistinct
+}
+
 // EndpointKey identifies a profile bucket. Equality must be value-based so
 // the profiler can use it as a map key directly.
 type EndpointKey struct {
@@ -7,14 +41,28 @@ type EndpointKey struct {
 	Endpoint string
 }
 
-// ParameterProfile is the union of every observed value for a single
-// (endpoint, source, name) triple. The inference engine consumes Values and
-// the cardinality hints to choose between enum, character class, or DFA.
+// ParameterProfile is the bounded-memory summary of every value observed
+// for a single (endpoint, source, name) triple. The inference engine reads
+// Values + the side metadata (Seen / MinLen / MaxLen / Distinct) to choose
+// between enum, character class, or numeric constraints.
+//
+// Values is a Vitter-R reservoir of size ≤ SamplerConfig.ReservoirSize.
+// Distinct tracks the *exact* set of values seen as long as that set hasn't
+// exceeded SamplerConfig.MaxDistinct; once it does, DistinctOverflow is set
+// and Distinct itself is discarded — the inference engine treats overflow
+// as "cardinality too high for enum."
 type ParameterProfile struct {
-	Name     string
-	Source   ParamSource
-	Values   []string
-	Optional bool // false once Values count == request count for the endpoint
+	Name             string
+	Source           ParamSource
+	Values           []string
+	Seen             uint64
+	MinLen           int
+	MaxLen           int
+	Distinct         map[string]struct{}
+	DistinctOverflow bool
+	Optional         bool
+
+	rng *rand.Rand
 }
 
 // EndpointProfile aggregates every ParsedRequest sharing an EndpointKey.
@@ -23,6 +71,8 @@ type EndpointProfile struct {
 	Hits         uint64
 	Parameters   map[paramID]*ParameterProfile
 	ContentTypes map[string]uint64 // observed content-types → hit count
+
+	Sampler SamplerConfig
 }
 
 type paramID struct {
@@ -31,10 +81,15 @@ type paramID struct {
 }
 
 func NewEndpointProfile(k EndpointKey) *EndpointProfile {
+	return NewEndpointProfileWithSampler(k, SamplerConfig{})
+}
+
+func NewEndpointProfileWithSampler(k EndpointKey, s SamplerConfig) *EndpointProfile {
 	return &EndpointProfile{
 		Key:          k,
 		Parameters:   map[paramID]*ParameterProfile{},
 		ContentTypes: map[string]uint64{},
+		Sampler:      s,
 	}
 }
 
@@ -49,14 +104,62 @@ func (p *EndpointProfile) Observe(req *ParsedRequest) {
 		seen[id] = struct{}{}
 		pp, ok := p.Parameters[id]
 		if !ok {
-			pp = &ParameterProfile{Name: param.Name, Source: param.Source}
+			pp = newParameterProfile(param.Name, param.Source)
 			p.Parameters[id] = pp
 		}
-		pp.Values = append(pp.Values, param.Value)
+		pp.observe(param.Value, p.Sampler)
 	}
 	for id, pp := range p.Parameters {
 		if _, ok := seen[id]; !ok {
 			pp.Optional = true
 		}
+	}
+}
+
+func newParameterProfile(name string, src ParamSource) *ParameterProfile {
+	h := fnv.New64a()
+	h.Write([]byte(name))
+	h.Write([]byte{byte(src)})
+	return &ParameterProfile{
+		Name:     name,
+		Source:   src,
+		Distinct: map[string]struct{}{},
+		rng:      rand.New(rand.NewSource(int64(h.Sum64()))),
+	}
+}
+
+func (pp *ParameterProfile) observe(value string, cfg SamplerConfig) {
+	pp.Seen++
+	l := len(value)
+	if pp.Seen == 1 || l < pp.MinLen {
+		pp.MinLen = l
+	}
+	if l > pp.MaxLen {
+		pp.MaxLen = l
+	}
+
+	if !pp.DistinctOverflow {
+		if _, ok := pp.Distinct[value]; !ok {
+			if len(pp.Distinct) >= cfg.maxDistinct() {
+				pp.DistinctOverflow = true
+				pp.Distinct = nil
+			} else {
+				pp.Distinct[value] = struct{}{}
+			}
+		}
+	}
+
+	size := cfg.reservoirSize()
+	if len(pp.Values) < size {
+		pp.Values = append(pp.Values, value)
+		return
+	}
+	// Vitter-R: replace a uniformly random slot with probability size/Seen.
+	if pp.rng == nil {
+		pp.rng = rand.New(rand.NewSource(1))
+	}
+	j := pp.rng.Int63n(int64(pp.Seen))
+	if j < int64(size) {
+		pp.Values[j] = value
 	}
 }

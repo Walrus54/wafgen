@@ -55,11 +55,33 @@ func (e *Engine) constraintFor(pp *model.ParameterProfile) model.Constraint {
 		Optional:  pp.Optional,
 	}
 
-	uniq := distinct(pp.Values)
-	minLen, maxLen := lengthBounds(pp.Values)
+	// When Seen > 0 the profile came from a live Observe loop and carries
+	// pre-computed online stats; otherwise it's a unit-test fixture that
+	// populated Values directly — derive everything from the slice.
+	var minLen, maxLen int
+	if pp.Seen > 0 {
+		minLen, maxLen = pp.MinLen, pp.MaxLen
+	} else {
+		minLen, maxLen = lengthBounds(pp.Values)
+	}
 	base.MinLen, base.MaxLen = minLen, maxLen
 
-	// Enum: small literal set wins over a regex — strictest possible.
+	// Enum: prefer the bounded distinct-set tracked online. Distinct == nil
+	// means either (a) the live tracker overflowed past MaxDistinct so the
+	// parameter is definitionally NOT an enum, or (b) we're in a fixture
+	// with Seen == 0 and have to derive distinctness from Values.
+	var uniq []string
+	switch {
+	case pp.Seen > 0 && pp.DistinctOverflow:
+		// Cardinality known to exceed our threshold — skip enum entirely.
+	case pp.Seen > 0:
+		uniq = make([]string, 0, len(pp.Distinct))
+		for v := range pp.Distinct {
+			uniq = append(uniq, v)
+		}
+	default:
+		uniq = distinct(pp.Values)
+	}
 	if len(uniq) > 0 && len(uniq) <= e.MaxEnumCardinality {
 		sort.Strings(uniq)
 		base.Kind = model.ConstraintEnum

@@ -175,7 +175,11 @@ func (t *Templater) mergeGroup(group []*model.EndpointProfile) ([]*model.Endpoin
 }
 
 func mergeProfiles(key model.EndpointKey, members []*model.EndpointProfile) *model.EndpointProfile {
-	merged := model.NewEndpointProfile(key)
+	merged := model.NewEndpointProfileWithSampler(key, members[0].Sampler)
+	maxDistinct := merged.Sampler.MaxDistinct
+	if maxDistinct <= 0 {
+		maxDistinct = model.DefaultMaxDistinct
+	}
 	for _, m := range members {
 		merged.Hits += m.Hits
 		for ct, n := range m.ContentTypes {
@@ -186,11 +190,52 @@ func mergeProfiles(key model.EndpointKey, members []*model.EndpointProfile) *mod
 			if !ok {
 				clone := *pp
 				clone.Values = append([]string(nil), pp.Values...)
+				if pp.Distinct != nil {
+					clone.Distinct = make(map[string]struct{}, len(pp.Distinct))
+					for k := range pp.Distinct {
+						clone.Distinct[k] = struct{}{}
+					}
+				}
 				merged.Parameters[id] = &clone
 				continue
 			}
 			existing.Values = append(existing.Values, pp.Values...)
 			existing.Optional = existing.Optional || pp.Optional
+			existing.Seen += pp.Seen
+			if pp.Seen > 0 {
+				if existing.MinLen == 0 || pp.MinLen < existing.MinLen {
+					existing.MinLen = pp.MinLen
+				}
+				if pp.MaxLen > existing.MaxLen {
+					existing.MaxLen = pp.MaxLen
+				}
+			}
+			// Distinct: union, propagate overflow eagerly so an over-budget
+			// merge correctly disqualifies enum inference downstream.
+			if existing.DistinctOverflow || pp.DistinctOverflow {
+				existing.DistinctOverflow = true
+				existing.Distinct = nil
+			} else if pp.Distinct != nil {
+				for k := range pp.Distinct {
+					existing.Distinct[k] = struct{}{}
+				}
+				if len(existing.Distinct) > maxDistinct {
+					existing.DistinctOverflow = true
+					existing.Distinct = nil
+				}
+			}
+		}
+	}
+	// Cap each parameter's reservoir to the sampler size; deterministic
+	// truncation (first N) is fine post-merge since sample order within each
+	// member was already random per Vitter-R.
+	size := merged.Sampler.ReservoirSize
+	if size <= 0 {
+		size = model.DefaultReservoirSize
+	}
+	for _, pp := range merged.Parameters {
+		if len(pp.Values) > size {
+			pp.Values = pp.Values[:size]
 		}
 	}
 	return merged
