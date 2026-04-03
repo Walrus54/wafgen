@@ -106,6 +106,40 @@ cap holds for 10 K consecutive Observes.
 - `EndpointProfile.Parameters[].Values` — see above; this is the dominant
   memory consumer and the one the thesis evaluation chapter should attack.
 
+## Lattice vs RPNI on the same corpus
+
+`scripts/bench-engines.sh` reuses the synthetic pcap and runs both inference
+engines back-to-back with `--coverage-holdout 0.2`. The holdout fraction is
+legitimate traffic by construction, so the rejection rate on it is a direct
+false-positive proxy.
+
+```
+REQUESTS=10000 ./scripts/bench-engines.sh
+
+lattice     0.30 s  accept= 54.95%  rules=  25  whitelist=  4223 bytes
+rpni        0.39 s  accept= 42.23%  rules=  25  whitelist= 11139 bytes
+```
+
+The accept-rate ceiling (~55%) is set by parameters that the engine never
+sees enough variation for — e.g. `POST /login` form values and `GET /{key}`
+query strings only appear with one or two distinct values in the training
+half, so both engines reject everything else.
+
+Where the engines diverge is `POST /api/items`: training values for
+`json:name` are `item-<id>` with random integer suffixes. The lattice
+engine collapses them to `^[a-z\-0-9]{6,9}$` and accepts ~99% of the
+holdout. RPNI's k-tails treats each suffix digit as a distinct literal
+branch (no cyclic structure to merge through), produces a 4 KiB
+disjunction of literal `item-1408|item-2584|...`, and rejects holdouts
+whose ids fell outside the training half.
+
+This is the **price of state merging without an oracle**: RPNI is provably
+sound (all training samples accepted) and tighter than the lattice on
+parameters with genuine repeating structure, but on heterogeneous string
+parameters with no cycle the merge process degenerates into PTA literal
+enumeration. The thesis evaluation chapter quotes this gap as the
+quantitative motivation for keeping the lattice engine as default.
+
 ## Reproducing the numbers
 
 ```
