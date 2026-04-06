@@ -17,6 +17,7 @@ import (
 	"github.com/walrus/wafcurs/internal/infrastructure/exporter"
 	"github.com/walrus/wafcurs/internal/infrastructure/httpparse"
 	"github.com/walrus/wafcurs/internal/infrastructure/inference"
+	"github.com/walrus/wafcurs/internal/infrastructure/inference/rpni"
 	"github.com/walrus/wafcurs/internal/infrastructure/pcap"
 	"github.com/walrus/wafcurs/internal/infrastructure/profiler"
 )
@@ -39,11 +40,24 @@ func run() error {
 		coverageFile  = flag.String("coverage-report", "coverage.txt", "coverage report path (used when -coverage-holdout > 0)")
 		reservoirSize = flag.Int("reservoir-size", model.DefaultReservoirSize, "Vitter-R sample cap per parameter")
 		maxDistinct   = flag.Int("max-distinct", model.DefaultMaxDistinct, "cap on tracked distinct values before enum disqualification")
+		engineName    = flag.String("engine", "lattice", "inference engine: lattice | rpni")
+		rpniK         = flag.Int("rpni-k", 2, "k-tails merge depth (only used when -engine=rpni)")
+		rpniMaxSample = flag.Int("rpni-max-samples", 256, "per-parameter sample cap fed to RPNI (protects O(n²))")
 	)
 	flag.Parse()
 	if *in == "" {
 		flag.Usage()
 		return fmt.Errorf("missing -in")
+	}
+
+	var engine port.InferenceEngine
+	switch *engineName {
+	case "lattice":
+		engine = inference.New()
+	case "rpni":
+		engine = &rpni.Engine{K: *rpniK, MaxSamples: *rpniMaxSample}
+	default:
+		return fmt.Errorf("unknown -engine %q (want: lattice | rpni)", *engineName)
 	}
 
 	dst, err := os.Create(*out)
@@ -71,7 +85,7 @@ func run() error {
 			MaxDistinct:   *maxDistinct,
 		}),
 		Templater: tpl,
-		Engine:    inference.New(),
+		Engine:    engine,
 		Exporter:  exporter.New(*ruleID),
 	}
 

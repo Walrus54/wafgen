@@ -195,31 +195,39 @@ Specifically:
   synthesised rules; the FP rate is reported per-endpoint.
 - **Lattice ceiling.** Some legitimate languages — e.g. base64 with
   variable padding, ISO-8601 timestamps, JWTs — are _regular_ but their
-  natural regex lies outside `L`. The engine falls back to printable
-  ASCII for these, which over-accepts. Closing this gap properly means
-  moving from a finite character-class lattice to true regular-language
-  inference: RPNI-style state merging or Angluin's L\* (queries against
-  an oracle). Both are well-studied; `wafcurs` deliberately picks the
-  weaker but deterministic primitive so that the streaming, offline,
-  no-LLM properties hold without compromise.
+  natural regex lies outside `L`. The lattice engine falls back to
+  printable ASCII for these, which over-accepts. The alt-engine
+  `infrastructure/inference/rpni` closes this gap via positive-only
+  state merging (PTA + k-tails) and ships behind `-engine=rpni`; both
+  engines remain offline, deterministic, and free of LLM/oracle
+  dependencies. Lattice stays the default because RPNI without an oracle
+  cannot distinguish "cyclic structure worth merging" from "heterogeneous
+  literals" and over-fits on the latter — quantified in §5.7.
 
 ### 5.7 Position relative to grammatical inference
 
 Standard regular-language learners trade off in three axes:
 
-| Algorithm | Input             | Output               | Memory            | Determinism |
-| --------- | ----------------- | -------------------- | ----------------- | ----------- |
-| RPNI      | positive samples  | minimum DFA          | O(\|S\|²)         | yes         |
-| L\*       | membership oracle | minimum DFA          | O(\|Σ\| · n²)     | yes         |
-| `wafcurs` | positive samples  | regex in `L × ℕ × ℕ` | O(\|S\|), tunable | yes         |
+| Algorithm        | Input             | Output               | Memory            | Determinism |
+| ---------------- | ----------------- | -------------------- | ----------------- | ----------- |
+| RPNI (classical) | S⁺ + S⁻           | minimum DFA          | O(\|S\|²)         | yes         |
+| L\*              | membership oracle | minimum DFA          | O(\|Σ\| · n²)     | yes         |
+| wafcurs lattice  | positive samples  | regex in `L × ℕ × ℕ` | O(\|S\|), tunable | yes         |
+| wafcurs rpni     | positive samples  | DFA → regex          | O(\|S\|²), capped | yes         |
 
-We trade DFA-minimality (RPNI's strength) and oracle access (L\*'s) for
-**streaming, single-pass, no-backtracking** inference that fits inside a
-Go channel pipeline and produces SecRules a human can review. The
-benchmark numbers in `BENCHMARKS.md` are the artifact of that tradeoff —
-107 K req/s on commodity hardware would not be possible with quadratic
-RPNI on every parameter.
+The lattice engine is the default streaming path — single-pass, no
+backtracking, fits inside the Go channel pipeline, scales to 107 K req/s
+on commodity hardware (see `BENCHMARKS.md`). The rpni engine is the
+opt-in DFA-learning path: positive-only k-tails (no negative samples
+needed) capped at `-rpni-max-samples` per parameter so the per-parameter
+cost stays bounded regardless of corpus size.
 
-The thesis evaluation chapter compares wafcurs's FP rate against RPNI
-applied post-hoc to the same training samples — the gap measures the
-"price of streaming."
+The "price of streaming / no oracle" is measured directly by running
+both engines on the same pcap with `-coverage-holdout 0.2`:
+`scripts/bench-engines.sh` reports per-engine accept-rate on the held-out
+fraction (legitimate traffic by construction, so rejection = FP). On the
+reference 10K-request corpus the lattice engine accepts 54.95% of
+holdout vs RPNI's 42.23% — the gap is driven by parameters with
+literal-heavy heterogeneous values (e.g. `item-<id>`) where RPNI lacks
+the cyclic structure k-tails needs to generalise. Full discussion in
+`BENCHMARKS.md` § "Lattice vs RPNI on the same corpus".
