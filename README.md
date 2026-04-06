@@ -59,9 +59,11 @@ Templater группирует профили по `(Method, SegmentCount)`, ж�
 сегмент с максимальной cardinality, мёрджит профили под единый шаблон.
 Отключается `--no-template`, агрессивность тюнится `--template-min`.
 
-### Inference engine
+### Inference engines
 
-Детерминированный синтез constraint'ов в таком порядке:
+Два детерминированных движка, выбираются `-engine=lattice|rpni`.
+
+**Lattice (default).** Acceptance ladder:
 
 1. **Enum** — ≤8 distinct значений → `@within asc desc admin`
 2. **UUID** — канонический UUID → strict UUID regex
@@ -69,8 +71,16 @@ Templater группирует профили по `(Method, SegmentCount)`, ж�
 4. **Generic char-class** — объединение наблюдённых категорий
    (`[a-f0-9]`, `[a-zA-Z0-9_-]`, …), anchored, с length bounds
 
-Вывод отсортирован по `(Source, Name)`, чтобы одинаковые профили давали
-одинаковые правила между запусками.
+**RPNI (опционально, `-engine=rpni`).** Per-parameter PTA → k-tails
+state-merging → Brzozowski state elimination → anchored regex. Точнее
+ловит цикличную структуру (повторяющиеся подстроки, числовые ladder'ы)
+ценой более раздутого regex для гетерогенных значений и квадратичной
+сложности обучения. Параметры: `-rpni-k` (глубина k-tails, default 2),
+`-rpni-max-samples` (cap семплов на параметр, default 256). Сравнение
+FP-rate с lattice — в `BENCHMARKS.md`.
+
+Вывод обоих движков отсортирован по `(Source, Name)`, одинаковые входы
+дают побайтово одинаковый whitelist между запусками.
 
 ### SecRule exporter
 
@@ -139,6 +149,11 @@ go build ./cmd/wafcurs
 | `-template-min`     | `3`              | минимум sibling-профилей для merge'а в шаблон              |
 | `-coverage-holdout` | `0`              | доля (0..0.5) requests, отложенных для валидации           |
 | `-coverage-report`  | `coverage.txt`   | путь для отчёта (используется при `-coverage-holdout > 0`) |
+| `-engine`           | `lattice`        | inference engine: `lattice` или `rpni`                     |
+| `-rpni-k`           | `2`              | k-tails merge depth (используется при `-engine=rpni`)      |
+| `-rpni-max-samples` | `256`            | per-parameter cap семплов для RPNI (защита от O(n²))       |
+| `-reservoir-size`   | `1024`           | размер Vitter-R reservoir на параметр                      |
+| `-max-distinct`     | `64`             | cap distinct-set для enum-дисквалификации                  |
 
 ## Структура проекта
 
@@ -157,9 +172,11 @@ internal/
     pcap/                    gopacket FileSource + tcpassembly driver
     httpparse/               request → ParsedRequest с headers/cookies
     profiler/                in-memory bucket-by-EndpointKey
-    inference/               детерминированный синтез constraint'ов
+    inference/               lattice-based синтез (default)
+      rpni/                  k-tails state-merging (opt-in, -engine=rpni)
     exporter/                Coraza SecRule emitter
 ARCHITECTURE.md              data-flow diagram + Clean Architecture layers
+BENCHMARKS.md                baseline numbers + lattice-vs-rpni сравнение
 ```
 
 См. `ARCHITECTURE.md` для диаграммы потоков, модели concurrency и
@@ -171,19 +188,22 @@ ARCHITECTURE.md              data-flow diagram + Clean Architecture layers
 go test ./...
 ```
 
-18 тестов в 11 пакетах покрывают inference engine (enum / digit / UUID /
-hex / alphanumeric пути + детерминизм), path templater (merge'и для slug /
-hash + порог MinGroupSize), извлечение headers & cookies, JSON-флаттенинг
-с `[*]`-конвенцией для массивов, каноникализацию content-type'а,
-компиляцию matcher'ов в coverage (шаблонные пути, enum'ы, content-types) и
-end-to-end smoke test для coverage runner'а.
+24 теста в 15 пакетах покрывают: lattice inference (enum / digit / UUID /
+hex / alphanumeric пути + детерминизм), RPNI engine (soundness,
+generalisation на цикличных сэмплах, детерминизм, интеграция через
+`Infer`), path templater (merge'и для slug / hash + порог MinGroupSize),
+извлечение headers & cookies, JSON-флаттенинг с `[*]`-конвенцией,
+каноникализацию content-type'а, компиляцию matcher'ов в coverage
+(шаблонные пути, enum'ы, content-types) и end-to-end smoke test для
+coverage runner'а.
 
 ## Статус
 
-Production-grade для пути network → SecRule. Inference engine
-детерминирован и покрыт тестами, но использует простой подход
-union-of-char-classes; планируемая DFA-based regex-генерализация
-(Angluin-style L\* или RPNI) — future work для evaluation-главы тезиса.
+Production-grade для пути network → SecRule. Доступны два детерминированных
+inference движка: lattice (default, union-of-char-classes) и RPNI
+(`-engine=rpni`, k-tails state merging). Сравнение FP-rate движков
+описано в `BENCHMARKS.md` и используется как количественная мотивация в
+evaluation-главе тезиса.
 
 ## Лицензия
 
