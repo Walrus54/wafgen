@@ -33,6 +33,13 @@ type Profiler interface {
 	Profile(ctx context.Context, in <-chan *model.ParsedRequest) (<-chan *model.EndpointProfile, error)
 }
 
+// PathTemplater merges EndpointProfiles whose paths differ only in segments
+// that look like parameters, producing a smaller set of templated profiles.
+// Optional stage — pipelines that don't need it can pass a no-op impl.
+type PathTemplater interface {
+	Template(ctx context.Context, in <-chan *model.EndpointProfile) (<-chan *model.EndpointProfile, error)
+}
+
 // InferenceEngine synthesises Constraints from observed parameter values.
 // Implementations must be deterministic — identical input must yield byte-
 // identical output, because the thesis depends on reproducibility.
