@@ -75,6 +75,56 @@ func TestTemplaterMergesHexHashes(t *testing.T) {
 	}
 }
 
+func TestTemplaterCollapsesISODates(t *testing.T) {
+	in := make(chan *model.EndpointProfile, 8)
+	dates := []string{
+		"/events/2024-01-15",
+		"/events/2024-06-30",
+		"/events/2025-03-21",
+		"/events/2025-12-01T08:30:00Z",
+	}
+	for _, ep := range dates {
+		p := model.NewEndpointProfile(model.EndpointKey{Method: "GET", Endpoint: ep})
+		p.Hits = 1
+		in <- p
+	}
+	close(in)
+
+	out, _ := New().Template(context.Background(), in)
+	var endpoints []string
+	for p := range out {
+		endpoints = append(endpoints, p.Key.Endpoint)
+	}
+	if len(endpoints) != 1 || endpoints[0] != "/events/{date}" {
+		t.Fatalf("expected single /events/{date}, got %v", endpoints)
+	}
+}
+
+func TestTemplaterCollapsesBase64(t *testing.T) {
+	in := make(chan *model.EndpointProfile, 8)
+	// Mix of padded standard base64 and unpadded URL-safe base64.
+	tokens := []string{
+		"/tokens/iVBORw0KGgo=",
+		"/tokens/R0lGODlhEAAQAA==",
+		"/tokens/JVBERi0xLjQKJQ==",
+	}
+	for _, ep := range tokens {
+		p := model.NewEndpointProfile(model.EndpointKey{Method: "GET", Endpoint: ep})
+		p.Hits = 1
+		in <- p
+	}
+	close(in)
+
+	out, _ := New().Template(context.Background(), in)
+	var endpoints []string
+	for p := range out {
+		endpoints = append(endpoints, p.Key.Endpoint)
+	}
+	if len(endpoints) != 1 || endpoints[0] != "/tokens/{base64}" {
+		t.Fatalf("expected single /tokens/{base64}, got %v", endpoints)
+	}
+}
+
 func TestTemplaterRespectsMinGroupSize(t *testing.T) {
 	in := make(chan *model.EndpointProfile, 4)
 	for _, ep := range []string{
