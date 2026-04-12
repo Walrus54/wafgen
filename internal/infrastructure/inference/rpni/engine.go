@@ -24,7 +24,7 @@ func New() *Engine {
 }
 
 func (e *Engine) Infer(_ context.Context, prof *model.EndpointProfile) (*model.EndpointRules, error) {
-	out := &model.EndpointRules{Key: prof.Key}
+	out := &model.EndpointRules{Key: prof.Key, MaxBodySize: prof.MaxBodySize}
 
 	for _, pp := range prof.Parameters {
 		out.Constraints = append(out.Constraints, e.constraintFor(pp))

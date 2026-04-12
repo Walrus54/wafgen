@@ -115,6 +115,7 @@ func (e *Extractor) parse(req *model.HTTPRequest) *model.ParsedRequest {
 		Endpoint:    normalisePath(req.URL.Path),
 		RawPath:     req.URL.Path,
 		ContentType: ct,
+		BodyLen:     len(req.Body),
 	}
 	for k, vs := range req.URL.Query() {
 		for _, v := range vs {
