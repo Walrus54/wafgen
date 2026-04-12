@@ -3,17 +3,20 @@ package inference
 import "unicode"
 
 // charClass is the bitmask of character categories seen in a value sample.
-// We start from the tightest class that fits every observed character and
-// widen as needed — this guarantees the inferred regex is the strictest
-// expression that still accepts all training data.
+// Each atom is mutually disjoint, so the bit pattern uniquely encodes
+// which slices of the alphabet were actually observed — `[a-f]` only and
+// "saw both [a-f] and [g-z]" are now distinct masks. Earlier revisions
+// OR'd `clsLowerAlpha` onto every a–f character, which made those two
+// states indistinguishable and silently produced `[a-f]` regexes that
+// reject legitimate lowercase values like "book".
 type charClass uint16
 
 const (
-	clsDigit charClass = 1 << iota
-	clsLowerHex
-	clsUpperHex
-	clsLowerAlpha
-	clsUpperAlpha
+	clsDigit      charClass = 1 << iota
+	clsLowerHex             // [a-f] only
+	clsUpperHex             // [A-F] only
+	clsLowerAlpha           // [g-z] only
+	clsUpperAlpha           // [G-Z] only
 	clsUnderscore
 	clsDash
 	clsDot
@@ -30,9 +33,9 @@ func classify(r rune) charClass {
 	case r >= '0' && r <= '9':
 		return clsDigit
 	case r >= 'a' && r <= 'f':
-		return clsLowerHex | clsLowerAlpha
+		return clsLowerHex
 	case r >= 'A' && r <= 'F':
-		return clsUpperHex | clsUpperAlpha
+		return clsUpperHex
 	case r >= 'g' && r <= 'z':
 		return clsLowerAlpha
 	case r >= 'G' && r <= 'Z':
@@ -68,45 +71,66 @@ func classOf(s string) charClass {
 }
 
 // regexForClass picks the tightest character set covering the bitmask.
-// Order of checks matters: more specific patterns precede less specific ones.
+// Specific masks first; falls through to a bracket-expression builder
+// when no canonical short form fits.
 func regexForClass(c charClass) string {
 	if c == 0 {
 		return ""
 	}
-	// Tightest single-category fits.
+
+	// Single-atom masks.
 	switch c {
 	case clsDigit:
 		return `\d`
-	case clsLowerAlpha | clsLowerHex:
+	case clsLowerHex:
 		return `[a-f]`
 	case clsLowerAlpha:
-		return `[g-z]` // rare; widened below if mixed with hex letters
-	case clsUpperAlpha | clsUpperHex:
+		return `[g-z]`
+	case clsUpperHex:
 		return `[A-F]`
 	case clsUpperAlpha:
 		return `[G-Z]`
+	case clsLowerHex | clsLowerAlpha:
+		return `[a-z]`
+	case clsUpperHex | clsUpperAlpha:
+		return `[A-Z]`
 	}
 
-	// Hex-only (digits + hex letters of a single case).
-	if c|clsDigit|clsLowerHex|clsLowerAlpha == clsDigit|clsLowerHex|clsLowerAlpha && c&^(clsDigit|clsLowerHex|clsLowerAlpha) == 0 {
-		if c&clsLowerAlpha != 0 && c&^(clsDigit|clsLowerHex|clsLowerAlpha) == 0 {
-			return `[a-f0-9]`
-		}
-	}
-	if c == clsDigit|clsLowerHex|clsLowerAlpha {
+	// Hex (digit + same-case hex letters, no opposite-case alpha).
+	if c == clsDigit|clsLowerHex {
 		return `[a-f0-9]`
 	}
-	if c == clsDigit|clsUpperHex|clsUpperAlpha {
+	if c == clsDigit|clsUpperHex {
 		return `[A-F0-9]`
 	}
-
-	// Build a bracket expression from whatever categories are present.
-	var set string
-	if c&(clsLowerAlpha|clsLowerHex) != 0 {
-		set += "a-z"
+	// Full hex alphabet across both cases (no g-z / G-Z).
+	if c == clsDigit|clsLowerHex|clsUpperHex {
+		return `[a-fA-F0-9]`
 	}
-	if c&(clsUpperAlpha|clsUpperHex) != 0 {
+
+	// Anything outside the curated atoms collapses to printable ASCII.
+	if c&(clsPrintable|clsOther) != 0 {
+		return `[\x20-\x7e]`
+	}
+
+	// Generic bracket: widen lower / upper letter ranges based on whether
+	// hex-only or full a-z / A-Z was observed.
+	var set string
+	switch c & (clsLowerHex | clsLowerAlpha) {
+	case clsLowerHex | clsLowerAlpha:
+		set += "a-z"
+	case clsLowerHex:
+		set += "a-f"
+	case clsLowerAlpha:
+		set += "g-z"
+	}
+	switch c & (clsUpperHex | clsUpperAlpha) {
+	case clsUpperHex | clsUpperAlpha:
 		set += "A-Z"
+	case clsUpperHex:
+		set += "A-F"
+	case clsUpperAlpha:
+		set += "G-Z"
 	}
 	if c&clsDigit != 0 {
 		set += "0-9"
@@ -131,10 +155,6 @@ func regexForClass(c charClass) string {
 	}
 	if c&clsSpace != 0 {
 		set += " "
-	}
-	if c&clsPrintable != 0 || c&clsOther != 0 {
-		// Anything outside the curated set falls back to printable ASCII.
-		return `[\x20-\x7e]`
 	}
 	if set == "" {
 		return `[\x20-\x7e]`
