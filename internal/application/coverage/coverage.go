@@ -200,6 +200,39 @@ type matcherSet struct {
 	byMethod map[string][]*compiledMatcher
 }
 
+// Matchers is a pre-compiled bundle of EndpointRules ready for offline
+// replay — useful for adversarial harnesses, fuzzers, or any tool that
+// needs to ask "would this request pass the synthesised whitelist?"
+// without spinning up Coraza.
+type Matchers struct{ set *matcherSet }
+
+// Compile builds Matchers from a slice of EndpointRules. Returns an error
+// only on regex compilation failure; the synthesised rules are well-formed
+// in practice but the engine's 4KiB fallback in the RPNI path is one
+// known case where this can trigger.
+func Compile(rules []*model.EndpointRules) (*Matchers, error) {
+	s, err := compileAll(rules)
+	if err != nil {
+		return nil, err
+	}
+	return &Matchers{set: s}, nil
+}
+
+// Match returns ok=true and an empty cause if `req` passes the whitelist,
+// or ok=false with a human-readable cause string (unknown route,
+// content-type miss, regex miss, etc.). Mirrors the Runner.Validate
+// matching semantics exactly.
+func (m *Matchers) Match(req *model.ParsedRequest) (ok bool, cause string) {
+	cm, _, found := m.set.find(req)
+	if !found {
+		return false, "no matching route"
+	}
+	if c := cm.check(req); c != "" {
+		return false, c
+	}
+	return true, ""
+}
+
 func compileAll(rules []*model.EndpointRules) (*matcherSet, error) {
 	set := &matcherSet{byMethod: map[string][]*compiledMatcher{}}
 	for _, r := range rules {

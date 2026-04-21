@@ -55,6 +55,7 @@ type ParsedRequest struct {
 	Endpoint    string // path with numeric / uuid segments collapsed
 	RawPath     string
 	ContentType string // canonical media type, lowercased, no parameters
+	BodyLen     int    // raw body byte length as reassembled — 0 if no body
 	Parameters  []Parameter
 }
 

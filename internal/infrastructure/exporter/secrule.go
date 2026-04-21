@@ -68,6 +68,16 @@ func (s *SecRule) write(dst io.Writer, rules []*model.EndpointRules) error {
 			id++
 		}
 
+		// Body-size guard. Conservative: only emit @gt MaxObserved — a request
+		// strictly larger than anything seen in training is rejected. The
+		// inverse (min body size) is too easy to FP on because GETs and
+		// no-body POSTs legitimately have empty bodies on most endpoints.
+		if r.MaxBodySize > 0 {
+			fmt.Fprintf(w, "SecRule REQUEST_BODY_LENGTH \"@gt %d\" \"id:%d,phase:1,deny,log,msg:'wafcurs: body size exceeds observed maximum for %s %s',severity:%s\"\n",
+				r.MaxBodySize, id, r.Key.Method, escapeMsg(r.Key.Endpoint), s.Severity)
+			id++
+		}
+
 		for _, c := range r.Constraints {
 			id = s.emitConstraint(w, c, r.Key, id)
 		}
