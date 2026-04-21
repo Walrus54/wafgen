@@ -5,11 +5,28 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/walrus/wafcurs/internal/domain/model"
 )
+
+// pathPlaceholder matches every `{name}` template variable inserted by the
+// stream-normaliser / templater so we can replace each with the same regex
+// fragment when scoping rules by URL.
+var pathPlaceholder = regexp.MustCompile(`\{[^/}]+\}`)
+
+// pathRegex turns a templated endpoint path into an anchored regex suitable
+// for SecRule REQUEST_FILENAME comparisons. Trailing slashes and queries are
+// not part of REQUEST_FILENAME in Coraza, so just bracket with ^...$.
+func pathRegex(p string) string {
+	escaped := regexp.QuoteMeta(p)
+	escaped = strings.ReplaceAll(escaped, `\{`, `{`)
+	escaped = strings.ReplaceAll(escaped, `\}`, `}`)
+	body := pathPlaceholder.ReplaceAllString(escaped, `[^/]+`)
+	return `^` + body + `$`
+}
 
 // SecRule writes Coraza-compatible SecRule directives. We buffer every
 // EndpointRules before emitting so the output can be sorted by EndpointKey —
@@ -55,16 +72,45 @@ func (s *SecRule) write(dst io.Writer, rules []*model.EndpointRules) error {
 	fmt.Fprintln(w)
 
 	id := s.StartID
+
+	// Default-deny scaffolding. Each endpoint block sets tx.wafcurs_matched=1
+	// when its URL+method scope guards both pass; the catch-all at the bottom
+	// of the file denies anything that didn't match. This is what makes the
+	// output a positive-security whitelist instead of a slightly-stricter
+	// negative-rules collection.
+	fmt.Fprintf(w, "SecAction \"id:%d,phase:%d,pass,nolog,setvar:tx.wafcurs_matched=0\"\n\n",
+		id, s.Phase)
+	id++
 	for _, r := range rules {
 		fmt.Fprintf(w, "# === %s %s ===\n", r.Key.Method, r.Key.Endpoint)
-		// Enforce method + path on every protected endpoint.
-		fmt.Fprintf(w, "SecRule REQUEST_METHOD \"!@streq %s\" \"id:%d,phase:%d,deny,log,msg:'wafcurs: unexpected method for %s',severity:%s\"\n",
-			r.Key.Method, id, s.Phase, escapeMsg(r.Key.Endpoint), s.Severity)
+
+		// Endpoint scope: skip the entire block unless BOTH the URL and the
+		// method match. Two separate skipAfter guards keep the logic readable
+		// and let downstream blocks for the same path (different method)
+		// handle their own enforcement. Requests that match no block reach
+		// the backend without rules firing — positive whitelisting is an
+		// allowlist, not a default-deny.
+		// All rules go into phase 2 so the URL/method scope guards reliably
+		// apply to every constraint in the block — `skipAfter` only fires
+		// within its own phase, so mixing phase:1 content-type / body-size
+		// checks with phase:2 parameter checks meant the second phase ran
+		// without scope and denied legitimate cross-endpoint traffic.
+		endMarker := fmt.Sprintf("END_BLOCK_%d", id)
+		fmt.Fprintf(w, "SecRule REQUEST_FILENAME \"!@rx %s\" \"id:%d,phase:%d,pass,nolog,skipAfter:%s\"\n",
+			pathRegex(r.Key.Endpoint), id, s.Phase, endMarker)
+		id++
+		fmt.Fprintf(w, "SecRule REQUEST_METHOD \"!@streq %s\" \"id:%d,phase:%d,pass,nolog,skipAfter:%s\"\n",
+			r.Key.Method, id, s.Phase, endMarker)
+		id++
+		// URL + method matched — register the hit so the catch-all knows
+		// this request fell within the whitelist.
+		fmt.Fprintf(w, "SecAction \"id:%d,phase:%d,pass,nolog,setvar:tx.wafcurs_matched=1\"\n",
+			id, s.Phase)
 		id++
 
 		if len(r.AllowedContentTypes) > 0 {
-			fmt.Fprintf(w, "SecRule REQUEST_HEADERS:Content-Type \"!@within %s\" \"id:%d,phase:1,deny,log,msg:'wafcurs: unexpected content-type for %s %s',severity:%s\"\n",
-				strings.Join(r.AllowedContentTypes, " "), id, r.Key.Method, escapeMsg(r.Key.Endpoint), s.Severity)
+			fmt.Fprintf(w, "SecRule REQUEST_HEADERS:Content-Type \"!@within %s\" \"id:%d,phase:%d,deny,log,msg:'wafcurs: unexpected content-type for %s %s',severity:%s\"\n",
+				strings.Join(r.AllowedContentTypes, " "), id, s.Phase, r.Key.Method, escapeMsg(r.Key.Endpoint), s.Severity)
 			id++
 		}
 
@@ -73,16 +119,24 @@ func (s *SecRule) write(dst io.Writer, rules []*model.EndpointRules) error {
 		// inverse (min body size) is too easy to FP on because GETs and
 		// no-body POSTs legitimately have empty bodies on most endpoints.
 		if r.MaxBodySize > 0 {
-			fmt.Fprintf(w, "SecRule REQUEST_BODY_LENGTH \"@gt %d\" \"id:%d,phase:1,deny,log,msg:'wafcurs: body size exceeds observed maximum for %s %s',severity:%s\"\n",
-				r.MaxBodySize, id, r.Key.Method, escapeMsg(r.Key.Endpoint), s.Severity)
+			fmt.Fprintf(w, "SecRule REQUEST_BODY_LENGTH \"@gt %d\" \"id:%d,phase:%d,deny,log,msg:'wafcurs: body size exceeds observed maximum for %s %s',severity:%s\"\n",
+				r.MaxBodySize, id, s.Phase, r.Key.Method, escapeMsg(r.Key.Endpoint), s.Severity)
 			id++
 		}
 
 		for _, c := range r.Constraints {
 			id = s.emitConstraint(w, c, r.Key, id)
 		}
-		fmt.Fprintln(w)
+		fmt.Fprintf(w, "SecMarker %s\n\n", endMarker)
 	}
+
+	// Catch-all: anything that didn't tag tx.wafcurs_matched gets denied.
+	// Without this rule the file is just a stricter-than-CRS rule set, not a
+	// positive-security whitelist — exploits hitting unknown endpoints would
+	// pass straight through.
+	fmt.Fprintf(w, "# === default deny ===\n")
+	fmt.Fprintf(w, "SecRule TX:wafcurs_matched \"@eq 0\" \"id:%d,phase:%d,deny,log,msg:'wafcurs: request does not match any whitelisted endpoint',severity:%s\"\n",
+		id, s.Phase, s.Severity)
 	return nil
 }
 
@@ -93,6 +147,16 @@ func (s *SecRule) emitConstraint(w *bufio.Writer, c model.Constraint, key model.
 
 	switch c.Kind {
 	case model.ConstraintEnum:
+		// Coraza's @within compares against literal space-separated tokens, so
+		// values that themselves contain whitespace or regex meta-characters
+		// can't be expressed as @within. Detect that and switch to @rx with an
+		// anchored alternation — same semantics, Coraza-compatible syntax.
+		// Empty-only enums also fall through to @rx ^$ for the same reason.
+		if needsRegexEnum(c.Enum) {
+			fmt.Fprintf(w, "SecRule %s \"!@rx %s\" \"id:%d,phase:%d,deny,log,msg:'%s',severity:%s\"\n",
+				target, regexEnum(c.Enum), id, s.Phase, msg, s.Severity)
+			return id + 1
+		}
 		fmt.Fprintf(w, "SecRule %s \"!@within %s\" \"id:%d,phase:%d,deny,log,msg:'%s',severity:%s\"\n",
 			target, joinEnum(c.Enum), id, s.Phase, msg, s.Severity)
 		return id + 1
@@ -131,6 +195,39 @@ func paramTarget(c model.Constraint) string {
 	default:
 		return "ARGS:" + c.ParamName
 	}
+}
+
+// needsRegexEnum is true when any enum value contains whitespace or a
+// character that would change @within's tokenisation. The empty-string
+// case is also routed through @rx since `@within ""` is rejected by
+// Coraza's parser.
+func needsRegexEnum(values []string) bool {
+	if len(values) == 0 {
+		return true
+	}
+	for _, v := range values {
+		if v == "" {
+			return true
+		}
+		for i := 0; i < len(v); i++ {
+			c := v[i]
+			if c == ' ' || c == '\t' || c == '"' || c == '\\' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// regexEnum renders an enum as an anchored, regex-escaped alternation
+// (`^(?:a|b|c)$`) suitable for `@rx`. Each value is escaped via
+// regexp.QuoteMeta so embedded meta-characters stay literal.
+func regexEnum(values []string) string {
+	parts := make([]string, 0, len(values))
+	for _, v := range values {
+		parts = append(parts, regexp.QuoteMeta(v))
+	}
+	return `^(?:` + strings.Join(parts, "|") + `)$`
 }
 
 func joinEnum(values []string) string {
