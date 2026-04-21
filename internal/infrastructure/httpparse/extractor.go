@@ -82,11 +82,14 @@ func (e *Extractor) Extract(ctx context.Context, in <-chan *model.HTTPRequest) (
 	return out, nil
 }
 
-// numericSeg and uuidSeg collapse high-cardinality path segments so the
-// profiler buckets `/users/1`, `/users/2`, … under a single endpoint.
+// Stream-normaliser segment patterns. Order is significant — uuidSeg first
+// (most specific), then md5/sha hex of fixed lengths, then plain digits.
+// Plain hex without a fixed-length anchor would over-match common slugs and
+// is left to the offline templater.
 var (
 	numericSeg = regexp.MustCompile(`^\d+$`)
 	uuidSeg    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	hexSeg     = regexp.MustCompile(`^[0-9a-f]{32}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$`) // md5 / sha1 / sha256
 )
 
 func normalisePath(p string) string {
@@ -96,10 +99,12 @@ func normalisePath(p string) string {
 	parts := strings.Split(p, "/")
 	for i, seg := range parts {
 		switch {
-		case numericSeg.MatchString(seg):
-			parts[i] = "{id}"
 		case uuidSeg.MatchString(seg):
 			parts[i] = "{uuid}"
+		case hexSeg.MatchString(seg):
+			parts[i] = "{hash}"
+		case numericSeg.MatchString(seg):
+			parts[i] = "{id}"
 		}
 	}
 	return strings.Join(parts, "/")
