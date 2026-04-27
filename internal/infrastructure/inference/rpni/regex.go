@@ -12,11 +12,17 @@ import (
 // straight into @rx without further wrapping.
 //
 // State elimination is O(n³) in the worst case and the regex can grow
-// exponentially with the number of eliminated states. The k-tails pass
-// keeps n small in practice (≤ a few dozen states for typical parameter
-// values), but as a safety belt we cap the produced regex length and fall
-// back to a printable-ASCII regex if it gets out of hand.
+// exponentially with the number of eliminated states. We bail out early
+// when the DFA has too many states (positive-only k-tails on a sample of
+// heterogeneous values can produce hundreds of survivors); the produced
+// regex length is also capped at 4096 bytes. Both safety belts return a
+// printable-ASCII fallback rather than burning CPU on a regex no consumer
+// would accept anyway.
 func dfaToRegex(d *dfa) string {
+	const maxStates = 64
+	if len(d.states) > maxStates {
+		return `^[\x20-\x7e]*$`
+	}
 	// 1. Synthetic start (→ original start by ε) and synthetic accept
 	//    (← every original accept by ε). Operating on a transition-matrix
 	//    representation keeps the elimination logic uniform.
@@ -43,10 +49,15 @@ func dfaToRegex(d *dfa) string {
 			m.edges[src] = map[int]string{}
 		}
 		existing, ok := m.edges[src][dst]
-		if !ok || existing == "" {
+		if !ok {
 			m.edges[src][dst] = frag
 			return
 		}
+		// `existing == ""` is a real epsilon path (e.g. an accept state's
+		// link to the synthetic accept node), NOT a "no edge" sentinel —
+		// short-circuiting `existing == ""` here would drop that
+		// alternative and break the produced regex for DFAs where the
+		// start state is also an accept state. Always alternate.
 		m.edges[src][dst] = alternate(existing, frag)
 	}
 

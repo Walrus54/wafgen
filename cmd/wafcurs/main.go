@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/walrus/wafcurs/internal/application/coverage"
@@ -28,6 +29,22 @@ func main() {
 	}
 }
 
+func readLines(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out, nil
+}
+
 func run() error {
 	var (
 		in            = flag.String("in", "", "input pcap file (required)")
@@ -43,6 +60,8 @@ func run() error {
 		engineName    = flag.String("engine", "lattice", "inference engine: lattice | rpni")
 		rpniK         = flag.Int("rpni-k", 2, "k-tails merge depth (only used when -engine=rpni)")
 		rpniMaxSample = flag.Int("rpni-max-samples", 256, "per-parameter sample cap fed to RPNI (protects O(n²))")
+		rpniAutoNeg   = flag.Int("rpni-auto-negatives", 0, "synthesise N negative samples per parameter; 0 keeps positive-only k-tails behaviour")
+		rpniNegFile   = flag.String("rpni-negatives-file", "", "file with one negative sample per line; appended to AttackCorpus when -rpni-auto-negatives > 0 or used alone otherwise")
 	)
 	flag.Parse()
 	if *in == "" {
@@ -55,7 +74,21 @@ func run() error {
 	case "lattice":
 		engine = inference.New()
 	case "rpni":
-		engine = &rpni.Engine{K: *rpniK, MaxSamples: *rpniMaxSample}
+		e := &rpni.Engine{K: *rpniK, MaxSamples: *rpniMaxSample, AutoNegatives: *rpniAutoNeg}
+		// AttackCorpus is added when EITHER auto-synthesis is on OR a
+		// user negatives file is supplied — pure positive-only k-tails is
+		// preserved when both knobs are zero.
+		if *rpniAutoNeg > 0 || *rpniNegFile != "" {
+			e.Negatives = append(e.Negatives, rpni.AttackCorpus...)
+		}
+		if *rpniNegFile != "" {
+			extra, err := readLines(*rpniNegFile)
+			if err != nil {
+				return fmt.Errorf("read negatives file: %w", err)
+			}
+			e.Negatives = append(e.Negatives, extra...)
+		}
+		engine = e
 	default:
 		return fmt.Errorf("unknown -engine %q (want: lattice | rpni)", *engineName)
 	}

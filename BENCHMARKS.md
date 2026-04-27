@@ -162,6 +162,61 @@ parameters with no cycle the merge process degenerates into PTA literal
 enumeration. The thesis evaluation chapter quotes this gap as the
 quantitative motivation for keeping the lattice engine as default.
 
+## RPNI with synthesised negatives
+
+`-rpni-auto-negatives N` switches the engine from positive-only k-tails
+to classical Oncina-García RPNI: every candidate merge is vetted against
+a negative-sample set (per-parameter mutations of the positives plus
+`rpni.AttackCorpus` — XSS / SQLi / traversal / cmdi / template / SSRF /
+log4shell shapes). Merges that would accept any negative are rolled back.
+
+The contract is preserved on the positive side: training values STILL
+get accepted, the engine still consumes only the pcap, no external
+oracle. Negatives are synthesised deterministically from the positives
+themselves (`SynthesiseNegatives`) plus a small static attack-class
+table — both reproducible, both offline.
+
+Measured against the catchbox AD CTF service (real traffic, 1803-packet
+pcap, 18 canonical attack payloads injected into the `content` form
+field):
+
+| Engine                | Rules | Whitelist size | Accept holdout | Block attacks |
+| --------------------- | ----: | -------------: | -------------: | ------------: |
+| lattice (default)     |    29 |        5 052 B |        100.00% |     **18/18** |
+| rpni (positive-only)  |    29 |        5 004 B |        100.00% |          1/18 |
+| rpni + auto-negatives |    29 |        9 577 B |         98.68% |     **18/18** |
+
+Three readings:
+
+1. **Positive-only RPNI is operationally useless on real data.**
+   Heterogeneous string parameters trigger the early-out fallback to
+   `^[\x20-\x7e]*$`, which accepts virtually any printable input. The
+   1/18 block is from one payload exceeding the length cap.
+2. **Adding 16 synthesised negatives per parameter recovers full
+   attack discrimination.** RPNI-with-negatives matches the lattice
+   engine on block-rate without any external attack corpus required —
+   the universal `AttackCorpus` plus per-parameter mutations are enough.
+3. **The cost is ~2× whitelist size and ~1.3 p.p. accept-rate.** The
+   tighter regexes catch one borderline holdout value that the
+   permissive lattice accepts. For a positive-security model that's
+   an acceptable trade — every accepted holdout is a guaranteed
+   attack surface that future legitimate values must fit through.
+
+CLI:
+
+```
+wafcurs -in legit.pcap -engine rpni \
+        -rpni-auto-negatives 16 \
+        [-rpni-negatives-file extra-negatives.txt] \
+        -out whitelist.conf
+```
+
+`AttackCorpus` is the static seed; the per-parameter mutations are
+synthesised from each parameter's own positive sample (insert special
+char, prepend traversal, append script suffix, lengthen aggressively).
+The `-rpni-negatives-file` flag appends user-supplied negatives one per
+line for domain-specific tightening.
+
 ## Reproducing the numbers
 
 ```
