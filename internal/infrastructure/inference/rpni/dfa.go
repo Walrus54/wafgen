@@ -71,6 +71,71 @@ func (d *dfa) alphabet() []byte {
 	return out
 }
 
+// clone returns a deep copy of the DFA — state graph + transitions. Used
+// by the classical RPNI merge to checkpoint before a candidate merge so
+// the speculation can be discarded if it accepts a negative sample.
+func (d *dfa) clone() *dfa {
+	out := &dfa{start: d.start, next: d.next, states: make(map[int]*dfaState, len(d.states))}
+	for id, st := range d.states {
+		clone := &dfaState{id: st.id, accept: st.accept, trans: make(map[byte]int, len(st.trans))}
+		for b, dst := range st.trans {
+			clone.trans[b] = dst
+		}
+		out.states[id] = clone
+	}
+	return out
+}
+
+// replaceWith mutates d in-place to mirror src. Used as the commit step
+// after a candidate clone passes the negative-sample check.
+func (d *dfa) replaceWith(src *dfa) {
+	d.start = src.start
+	d.next = src.next
+	d.states = src.states
+}
+
+// accepts runs s through the DFA and returns true iff it ends on an
+// accepting state. Missing transitions short-circuit to false — there is
+// no implicit dead state, so unknown bytes simply reject.
+func (d *dfa) accepts(s string) bool {
+	cur := d.start
+	for i := 0; i < len(s); i++ {
+		st, ok := d.states[cur]
+		if !ok {
+			return false
+		}
+		nxt, ok := st.trans[s[i]]
+		if !ok {
+			return false
+		}
+		cur = nxt
+	}
+	st, ok := d.states[cur]
+	return ok && st.accept
+}
+
+// acceptsAny is true if at least one of `samples` is accepted by the DFA.
+// Used as the negative-sample veto in classical RPNI merge attempts.
+func (d *dfa) acceptsAny(samples []string) bool {
+	for _, s := range samples {
+		if d.accepts(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// acceptsAll is true iff every sample is accepted. Used as the positive-
+// preservation invariant in RPNI merge attempts.
+func (d *dfa) acceptsAll(samples []string) bool {
+	for _, s := range samples {
+		if !d.accepts(s) {
+			return false
+		}
+	}
+	return true
+}
+
 // bfsOrder returns the ids of reachable states in deterministic BFS order
 // starting at the start state, with transitions visited in sorted byte order.
 func (d *dfa) bfsOrder() []int {
