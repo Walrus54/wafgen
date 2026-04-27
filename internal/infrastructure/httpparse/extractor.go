@@ -121,6 +121,7 @@ func (e *Extractor) parse(req *model.HTTPRequest) *model.ParsedRequest {
 		RawPath:     req.URL.Path,
 		ContentType: ct,
 		BodyLen:     len(req.Body),
+		SessionID:   sessionID(req),
 	}
 	for k, vs := range req.URL.Query() {
 		for _, v := range vs {
@@ -188,6 +189,25 @@ func (e *Extractor) extractCookies(req *model.HTTPRequest, out *model.ParsedRequ
 			Source: model.ParamCookie,
 		})
 	}
+}
+
+// sessionID returns an anonymous correlator for grouping requests into
+// sessions: the value of the first session-shaped cookie found
+// (PHPSESSID, JSESSIONID, sessionid, session, SID, connect.sid). Returns
+// "" if no such cookie exists — those requests are anonymous and the
+// sequence-tracker treats each as an independent zero-history session.
+func sessionID(req *model.HTTPRequest) string {
+	if req == nil {
+		return ""
+	}
+	stub := &http.Request{Header: req.Header}
+	for _, c := range stub.Cookies() {
+		switch strings.ToLower(c.Name) {
+		case "phpsessid", "jsessionid", "sessionid", "session", "sid", "connect.sid":
+			return c.Value
+		}
+	}
+	return ""
 }
 
 // canonicalContentType strips parameters and lowercases the media type so

@@ -12,6 +12,7 @@ import (
 
 	"github.com/walrus/wafcurs/internal/application/coverage"
 	"github.com/walrus/wafcurs/internal/application/pipeline"
+	"github.com/walrus/wafcurs/internal/application/sequence"
 	"github.com/walrus/wafcurs/internal/application/templater"
 	"github.com/walrus/wafcurs/internal/domain/model"
 	"github.com/walrus/wafcurs/internal/domain/port"
@@ -62,6 +63,8 @@ func run() error {
 		rpniMaxSample = flag.Int("rpni-max-samples", 256, "per-parameter sample cap fed to RPNI (protects O(n²))")
 		rpniAutoNeg   = flag.Int("rpni-auto-negatives", 0, "synthesise N negative samples per parameter; 0 keeps positive-only k-tails behaviour")
 		rpniNegFile   = flag.String("rpni-negatives-file", "", "file with one negative sample per line; appended to AttackCorpus when -rpni-auto-negatives > 0 or used alone otherwise")
+		seqOut        = flag.String("sequence-graph", "", "write a session-aware endpoint transition graph (JSON) to this path; empty disables the stage")
+		seqMinCount   = flag.Uint64("sequence-min-count", 2, "drop edges seen fewer than this many times — noise floor for the sequence graph")
 	)
 	flag.Parse()
 	if *in == "" {
@@ -122,6 +125,16 @@ func run() error {
 		Exporter:  exporter.New(*ruleID),
 	}
 
+	// Sequence learner is composable with the coverage hook below — they
+	// both wrap the ParsedRequest stream, and the pipeline currently
+	// allows only one OnParsedRequests hook, so we chain them manually
+	// when both are enabled.
+	var seqLearner *sequence.Learner
+	if *seqOut != "" {
+		seqLearner = sequence.New()
+		p.OnParsedRequests = seqLearner.SplitChannel
+	}
+
 	if *holdout > 0 {
 		reportFile, err := os.Create(*coverageFile)
 		if err != nil {
@@ -130,10 +143,27 @@ func run() error {
 		defer reportFile.Close()
 
 		runner := coverage.New(coverage.Config{HoldoutFraction: *holdout, Report: reportFile})
-		p.OnParsedRequests = runner.SplitChannel
+		if seqLearner != nil {
+			// Chain: incoming → sequence → coverage → onward.
+			seqHook := seqLearner.SplitChannel
+			covHook := runner.SplitChannel
+			p.OnParsedRequests = func(ctx context.Context, in <-chan *model.ParsedRequest) <-chan *model.ParsedRequest {
+				return covHook(ctx, seqHook(ctx, in))
+			}
+		} else {
+			p.OnParsedRequests = runner.SplitChannel
+		}
 		p.OnRules = runner.CollectRules
 		p.AfterExport = runner.Validate
 	}
 
-	return p.Run(ctx, dst)
+	if err := p.Run(ctx, dst); err != nil {
+		return err
+	}
+	if seqLearner != nil {
+		if err := seqLearner.WriteFile(*seqOut, *seqMinCount); err != nil {
+			return fmt.Errorf("write sequence graph: %w", err)
+		}
+	}
+	return nil
 }
