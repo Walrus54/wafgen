@@ -56,6 +56,7 @@ type ParsedRequest struct {
 	RawPath     string
 	ContentType string // canonical media type, lowercased, no parameters
 	BodyLen     int    // raw body byte length as reassembled — 0 if no body
+	SessionID   string // anonymous session correlator (cookie value) — "" if no session cookie
 	Parameters  []Parameter
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/corazawaf/coraza/v3"
 	corazahttp "github.com/corazawaf/coraza/v3/http"
 	"github.com/corazawaf/coraza/v3/types"
+	"github.com/walrus/wafcurs/internal/application/sequence"
 )
 
 func main() {
@@ -31,6 +32,7 @@ func main() {
 	logFile := flag.String("audit", "audit.log", "audit log file (denials)")
 	bfThreshold := flag.Int("bruteforce-threshold", 8, "max distinct values under one templated prefix per window")
 	bfWindow := flag.Duration("bruteforce-window", 10*time.Second, "sliding window for bruteforce detection")
+	seqGraph := flag.String("sequence-graph", "", "JSON file with the learned endpoint transition graph (from wafcurs -sequence-graph); empty disables session-aware enforcement")
 	flag.Parse()
 
 	cfg := coraza.NewWAFConfig().
@@ -89,6 +91,16 @@ SecResponseBodyAccess Off
 		state:     map[string]*ipState{},
 	}
 
+	var seqMatcher *sequence.Matcher
+	if *seqGraph != "" {
+		m, err := sequence.NewMatcher(*seqGraph)
+		if err != nil {
+			log.Fatalf("load sequence graph: %v", err)
+		}
+		seqMatcher = m
+		log.Printf("sequence: graph loaded from %s", *seqGraph)
+	}
+
 	corazaHandler := corazahttp.WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxy.ServeHTTP(w, r)
 	}))
@@ -103,6 +115,19 @@ SecResponseBodyAccess Off
 				r.Method, r.URL.Path, queryString(r), family)
 			http.Error(w, "rate limit: too many distinct resources under "+family, http.StatusTooManyRequests)
 			return
+		}
+		// Sequence check: per-session predecessor enforcement. Anonymous
+		// requests (no recognised session cookie) bypass this layer —
+		// they belong to the per-request whitelist below.
+		if seqMatcher != nil {
+			if sid := extractSession(r); sid != "" {
+				if ok, reason := seqMatcher.Allow(sid, r.Method, normalisePath(r.URL.Path)); !ok {
+					log.Printf("[seq-deny] sid=%s reason=%q", sid, reason)
+					fmt.Fprintf(auditW, "%s %s%s -> 403 (%s)\n", r.Method, r.URL.Path, queryString(r), reason)
+					http.Error(w, "sequence: "+reason, http.StatusForbidden)
+					return
+				}
+			}
 		}
 		rec := &statusRec{ResponseWriter: w, code: 200}
 		corazaHandler.ServeHTTP(rec, r)
@@ -144,6 +169,46 @@ func queryString(r *http.Request) string {
 		return ""
 	}
 	return "?" + r.URL.RawQuery
+}
+
+// extractSession mirrors httpparse.sessionID — looks for the first
+// session-shaped cookie. Returns "" when no session cookie is present,
+// in which case the sequence matcher is bypassed (anonymous traffic).
+func extractSession(r *http.Request) string {
+	for _, c := range r.Cookies() {
+		switch strings.ToLower(c.Name) {
+		case "phpsessid", "jsessionid", "sessionid", "session", "sid", "connect.sid":
+			return c.Value
+		}
+	}
+	return ""
+}
+
+// normalisePath collapses the same high-cardinality segments that the
+// wafcurs stream-normaliser handles (numeric ids, UUIDs, hex hashes),
+// so the session-graph keys match endpoint keys produced offline.
+var (
+	numericSegRe = regexp.MustCompile(`^\d+$`)
+	uuidSegRe    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	hexSegRe     = regexp.MustCompile(`^[0-9a-f]{32}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$`)
+)
+
+func normalisePath(p string) string {
+	if p == "" {
+		return "/"
+	}
+	parts := strings.Split(p, "/")
+	for i, seg := range parts {
+		switch {
+		case uuidSegRe.MatchString(seg):
+			parts[i] = "{uuid}"
+		case hexSegRe.MatchString(seg):
+			parts[i] = "{hash}"
+		case numericSegRe.MatchString(seg):
+			parts[i] = "{id}"
+		}
+	}
+	return strings.Join(parts, "/")
 }
 
 // templatePrefix is a path family extracted from the whitelist: the
