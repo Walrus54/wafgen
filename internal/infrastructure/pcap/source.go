@@ -63,6 +63,66 @@ func (s *FileSource) Packets(ctx context.Context) (<-chan gopacket.Packet, error
 	return out, nil
 }
 
+// LiveSource captures packets directly from a network interface — same
+// gopacket handle, just OpenLive instead of OpenOffline. Snaplen 65535 is
+// the conventional max-MTU choice; promiscuous mode is optional and off
+// by default so a sidecar deployment doesn't pull traffic for other
+// containers on the same bridge. Timeout is the pcap read poll interval;
+// gopacket recommends `pcap.BlockForever` for low-latency capture, which
+// is what we use.
+type LiveSource struct {
+	Iface       string
+	BPF         string
+	Promiscuous bool
+	BufferSz    int
+}
+
+func NewLiveSource(iface, bpf string) *LiveSource {
+	return &LiveSource{Iface: iface, BPF: bpf, BufferSz: 1024}
+}
+
+func (s *LiveSource) Packets(ctx context.Context) (<-chan gopacket.Packet, error) {
+	handle, err := pcap.OpenLive(s.Iface, 65535, s.Promiscuous, pcap.BlockForever)
+	if err != nil {
+		return nil, fmt.Errorf("open live %q: %w", s.Iface, err)
+	}
+	if s.BPF != "" {
+		if err := handle.SetBPFFilter(s.BPF); err != nil {
+			handle.Close()
+			return nil, fmt.Errorf("bpf %q: %w", s.BPF, err)
+		}
+	}
+
+	src := gopacket.NewPacketSource(handle, handle.LinkType())
+	src.Lazy = true
+	src.NoCopy = true
+
+	out := make(chan gopacket.Packet, s.BufferSz)
+	go func() {
+		defer close(out)
+		defer handle.Close()
+		for {
+			pkt, err := src.NextPacket()
+			if err != nil {
+				// LiveSource never sees EOF — keep retrying transient
+				// errors; ctx cancellation is the only stop signal.
+				select {
+				case <-ctx.Done():
+					return
+				default:
+					continue
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case out <- pkt:
+			}
+		}
+	}()
+	return out, nil
+}
+
 // ReaderSource is a pure-Go alternative to FileSource. It reads pcap bytes
 // from any io.Reader via pcapgo, sidestepping libpcap entirely — useful for
 // tests that synthesise captures in memory and for portability checks.
