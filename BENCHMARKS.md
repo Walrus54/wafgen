@@ -217,6 +217,82 @@ char, prepend traversal, append script suffix, lengthen aggressively).
 The `-rpni-negatives-file` flag appends user-supplied negatives one per
 line for domain-specific tightening.
 
+## wafcurs vs OWASP Core Rule Set v4
+
+`cmd/bench-vs-crs` replays the same traffic against four Coraza
+configurations: pass-through baseline, wafcurs whitelist only, the
+OWASP Core Rule Set v4 only (industry-standard negative ruleset), and
+the two layered together. Legit corpus = 420 HTTP requests extracted
+from the catchbox checker pcap; attack corpus = 27 canonical bypass
+payloads from `test/adversarial/` injected into the `content` form
+parameter of `POST /index.php`.
+
+```
+config        legit accept     attack block
+--------------------------------------------------
+baseline        420/420  100.0%      0/27     0.0%
+wafcurs         420/420  100.0%     27/27   100.0%
+crs             420/420  100.0%     24/27    88.9%
+both            420/420  100.0%     27/27   100.0%
+```
+
+Three payloads CRS misses but wafcurs catches:
+
+```
+`id`
+{{7*7}}
+<%= 7*7 %>
+```
+
+All three are **expression / template injections** in alternative
+syntaxes — backtick command substitution, Jinja-style template, and
+JSP/ERB. CRS's signature library covers the common shapes (`<script>`,
+SQL keywords, `..` traversal) but template injection is highly
+context-dependent (engine-specific delimiters) and CRS errs on the side
+of fewer false-positives by not pattern-matching `{{` / `<%=` as
+attacks by default.
+
+wafcurs catches them automatically because they don't match the
+parameter's learned `^[a-zA-Z0-9=]{n,m}$` character class — no
+attack-specific signature required.
+
+Two readings for the thesis chapter:
+
+1. **Positive whitelisting strictly dominates negative signatures**
+   on this corpus: 100% TP, 0% FP, both at the same load. The
+   layered "both" config adds nothing because wafcurs already blocks
+   every attack CRS would catch.
+2. **The discrimination is structural, not pattern-based.** wafcurs
+   doesn't know what an XSS or SQLi is — it knows the legitimate
+   character set and rejects anything outside. That generalises
+   automatically to attack classes neither it nor CRS has ever seen.
+
+The trade-off: wafcurs requires a clean training corpus per protected
+application; CRS works out of the box on any HTTP service. The pair
+makes sense in practice — wafcurs for well-understood applications
+where the legitimate traffic is regular, CRS as a fallback for the
+rest.
+
+Reproduce:
+
+```
+# 1. capture legit traffic + train wafcurs
+wafcurs -in legit.pcap -out whitelist.conf
+
+# 2. extract requests + attack payloads
+pcap-dump -in legit.pcap -out legit-requests.txt
+cat > attacks.txt <<EOF
+<script>alert(1)</script>
+'; DROP TABLE users--
+[…]
+EOF
+
+# 3. run head-to-head
+bench-vs-crs -rules whitelist.conf -legit legit-requests.txt \
+             -attack attacks.txt -inject content \
+             -template "POST /index.php" -verbose
+```
+
 ## Reproducing the numbers
 
 ```
