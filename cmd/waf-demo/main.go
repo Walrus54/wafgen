@@ -17,13 +17,38 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/corazawaf/coraza/v3"
 	corazahttp "github.com/corazawaf/coraza/v3/http"
 	"github.com/corazawaf/coraza/v3/types"
+	"github.com/fsnotify/fsnotify"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/walrus/wafcurs/internal/application/sequence"
 )
+
+var (
+	metricRequests = prometheus.NewCounterVec(
+		prometheus.CounterOpts{Name: "wafcurs_requests_total", Help: "HTTP requests handled."},
+		[]string{"method", "outcome"},
+	)
+	metricDenials = prometheus.NewCounterVec(
+		prometheus.CounterOpts{Name: "wafcurs_denials_total", Help: "Requests denied by some enforcement layer."},
+		[]string{"layer", "shadow"},
+	)
+	metricReloads = prometheus.NewCounter(
+		prometheus.CounterOpts{Name: "wafcurs_reloads_total", Help: "Successful hot reloads."},
+	)
+	metricReloadErrors = prometheus.NewCounter(
+		prometheus.CounterOpts{Name: "wafcurs_reload_errors_total", Help: "Failed reload attempts (kept old state)."},
+	)
+)
+
+func init() {
+	prometheus.MustRegister(metricRequests, metricDenials, metricReloads, metricReloadErrors)
+}
 
 func main() {
 	listen := flag.String("listen", ":8080", "listen address")
@@ -33,39 +58,9 @@ func main() {
 	bfThreshold := flag.Int("bruteforce-threshold", 8, "max distinct values under one templated prefix per window")
 	bfWindow := flag.Duration("bruteforce-window", 10*time.Second, "sliding window for bruteforce detection")
 	seqGraph := flag.String("sequence-graph", "", "JSON file with the learned endpoint transition graph (from wafcurs -sequence-graph); empty disables session-aware enforcement")
+	shadow := flag.Bool("shadow", false, "shadow mode: log denials but forward the request to the backend anyway (CI / staging)")
+	metricsAddr := flag.String("metrics", "", "Prometheus /metrics listen address, e.g. :9091; empty disables")
 	flag.Parse()
-
-	cfg := coraza.NewWAFConfig().
-		WithDirectives(`
-SecRuleEngine On
-SecRequestBodyAccess On
-SecRequestBodyLimit 1048576
-SecResponseBodyAccess Off
-`).WithErrorCallback(func(err types.MatchedRule) {
-		log.Printf("[deny] rule=%d msg=%q matched=%q",
-			err.Rule().ID(), err.Message(), firstMatch(err.MatchedDatas()))
-	})
-
-	prefixes := []templatePrefix{}
-	for _, r := range strings.Split(*rules, ",") {
-		r = strings.TrimSpace(r)
-		if r == "" {
-			continue
-		}
-		cfg = cfg.WithDirectivesFromFile(r)
-		ps, err := parseTemplatedPrefixes(r)
-		if err != nil {
-			log.Fatalf("parse prefixes from %s: %v", r, err)
-		}
-		prefixes = append(prefixes, ps...)
-	}
-	log.Printf("bruteforce: %d templated path families loaded (threshold=%d/%s)",
-		len(prefixes), *bfThreshold, *bfWindow)
-
-	waf, err := coraza.NewWAF(cfg)
-	if err != nil {
-		log.Fatalf("coraza init: %v", err)
-	}
 
 	auditW, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
@@ -84,59 +79,83 @@ SecResponseBodyAccess Off
 		r.Host = backendURL.Host
 	}
 
-	bf := &bruteforceDetector{
-		prefixes:  prefixes,
-		threshold: *bfThreshold,
-		window:    *bfWindow,
-		state:     map[string]*ipState{},
+	state, err := loadState(*rules, *seqGraph, *bfThreshold, *bfWindow, proxy, *shadow)
+	if err != nil {
+		log.Fatal(err)
 	}
+	var stateP atomic.Pointer[wafState]
+	stateP.Store(state)
 
-	var seqMatcher *sequence.Matcher
-	if *seqGraph != "" {
-		m, err := sequence.NewMatcher(*seqGraph)
-		if err != nil {
-			log.Fatalf("load sequence graph: %v", err)
-		}
-		seqMatcher = m
-		log.Printf("sequence: graph loaded from %s", *seqGraph)
+	// Hot reload: watch the rules + graph files; on any change, attempt
+	// a fresh load, swap atomically if it succeeds. A bad reload leaves
+	// the old state in place — operator gets a metric bump + log entry
+	// instead of a broken WAF.
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		log.Fatalf("fsnotify: %v", err)
 	}
-
-	corazaHandler := corazahttp.WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		proxy.ServeHTTP(w, r)
-	}))
-
-	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Bruteforce check runs BEFORE Coraza — if it trips, we return 429
-		// without hitting either the WAF rules or the backend.
-		if family, count, ok := bf.check(r); ok {
-			log.Printf("[bf-deny] ip=%s family=%s distinct=%d in %s",
-				clientIP(r), family, count, *bfWindow)
-			fmt.Fprintf(auditW, "%s %s%s -> 429 (bruteforce family=%s)\n",
-				r.Method, r.URL.Path, queryString(r), family)
-			http.Error(w, "rate limit: too many distinct resources under "+family, http.StatusTooManyRequests)
-			return
+	defer watcher.Close()
+	for _, p := range append(strings.Split(*rules, ","), *seqGraph) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
 		}
-		// Sequence check: per-session predecessor enforcement. Anonymous
-		// requests (no recognised session cookie) bypass this layer —
-		// they belong to the per-request whitelist below.
-		if seqMatcher != nil {
-			if sid := extractSession(r); sid != "" {
-				if ok, reason := seqMatcher.Allow(sid, r.Method, normalisePath(r.URL.Path)); !ok {
-					log.Printf("[seq-deny] sid=%s reason=%q", sid, reason)
-					fmt.Fprintf(auditW, "%s %s%s -> 403 (%s)\n", r.Method, r.URL.Path, queryString(r), reason)
-					http.Error(w, "sequence: "+reason, http.StatusForbidden)
+		if err := watcher.Add(p); err != nil {
+			log.Printf("watch %s: %v", p, err)
+		}
+	}
+	go func() {
+		var debounce <-chan time.Time
+		for {
+			select {
+			case ev, ok := <-watcher.Events:
+				if !ok {
 					return
 				}
+				if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 {
+					continue
+				}
+				// Editors often atomically rewrite files (write to
+				// temp, rename). Debounce to coalesce the resulting
+				// burst into a single reload.
+				debounce = time.After(200 * time.Millisecond)
+			case <-debounce:
+				debounce = nil
+				ns, err := loadState(*rules, *seqGraph, *bfThreshold, *bfWindow, proxy, *shadow)
+				if err != nil {
+					log.Printf("[reload-err] %v (keeping previous state)", err)
+					metricReloadErrors.Inc()
+					continue
+				}
+				stateP.Store(ns)
+				metricReloads.Inc()
+				log.Printf("[reload] new state loaded (%d templated families, sequence=%v)",
+					len(ns.prefixes), ns.seqMatcher != nil)
 			}
 		}
-		rec := &statusRec{ResponseWriter: w, code: 200}
-		corazaHandler.ServeHTTP(rec, r)
-		if rec.code >= 400 {
-			fmt.Fprintf(auditW, "%s %s%s -> %d\n", r.Method, r.URL.Path, queryString(r), rec.code)
-		}
+	}()
+
+	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st := stateP.Load()
+		serve(st, *shadow, auditW, w, r)
 	})
 
-	log.Printf("waf: listening on %s, backend=%s, rules=%s", *listen, *backend, *rules)
+	if *metricsAddr != "" {
+		go func() {
+			mux := http.NewServeMux()
+			mux.Handle("/metrics", promhttp.Handler())
+			log.Printf("metrics: listening on %s/metrics", *metricsAddr)
+			if err := http.ListenAndServe(*metricsAddr, mux); err != nil {
+				log.Printf("metrics server: %v", err)
+			}
+		}()
+	}
+
+	mode := "enforce"
+	if *shadow {
+		mode = "shadow"
+	}
+	log.Printf("waf: listening on %s (mode=%s) backend=%s rules=%s", *listen, mode, *backend, *rules)
 	srv := &http.Server{Addr: *listen, Handler: wrapped}
 	go func() {
 		<-context.Background().Done()
@@ -145,6 +164,125 @@ SecResponseBodyAccess Off
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+}
+
+// wafState is the snapshot of WAF rules + bruteforce + sequence
+// matchers that gets swapped in atomically on hot reload. The Coraza
+// handler is bound to a stable proxy.ServeHTTP — no need to rebuild it,
+// only the underlying WAF instance changes.
+type wafState struct {
+	corazaHandler http.Handler
+	bf            *bruteforceDetector
+	seqMatcher    *sequence.Matcher
+	prefixes      []templatePrefix
+}
+
+func loadState(rules, graph string, bfThreshold int, bfWindow time.Duration, proxy *httputil.ReverseProxy, shadow bool) (*wafState, error) {
+	// DetectionOnly tells Coraza to evaluate rules and call our error
+	// callback as usual, but never to interrupt — perfect for shadow
+	// mode: the request reaches the backend, the denial gets logged +
+	// counted, no user impact.
+	engineMode := "On"
+	if shadow {
+		engineMode = "DetectionOnly"
+	}
+	cfg := coraza.NewWAFConfig().
+		WithDirectives(`
+SecRuleEngine ` + engineMode + `
+SecRequestBodyAccess On
+SecRequestBodyLimit 1048576
+SecResponseBodyAccess Off
+`).WithErrorCallback(func(err types.MatchedRule) {
+		log.Printf("[deny] rule=%d msg=%q matched=%q",
+			err.Rule().ID(), err.Message(), firstMatch(err.MatchedDatas()))
+	})
+
+	var prefixes []templatePrefix
+	for _, r := range strings.Split(rules, ",") {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		cfg = cfg.WithDirectivesFromFile(r)
+		ps, err := parseTemplatedPrefixes(r)
+		if err != nil {
+			return nil, fmt.Errorf("parse prefixes from %s: %w", r, err)
+		}
+		prefixes = append(prefixes, ps...)
+	}
+
+	waf, err := coraza.NewWAF(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("coraza init: %w", err)
+	}
+
+	corazaHandler := corazahttp.WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxy.ServeHTTP(w, r)
+	}))
+
+	bf := &bruteforceDetector{
+		prefixes:  prefixes,
+		threshold: bfThreshold,
+		window:    bfWindow,
+		state:     map[string]*ipState{},
+	}
+
+	var seqMatcher *sequence.Matcher
+	if graph != "" {
+		m, err := sequence.NewMatcher(graph)
+		if err != nil {
+			return nil, fmt.Errorf("load sequence graph: %w", err)
+		}
+		seqMatcher = m
+	}
+	return &wafState{corazaHandler: corazaHandler, bf: bf, seqMatcher: seqMatcher, prefixes: prefixes}, nil
+}
+
+// serve runs one request through the three enforcement layers. In
+// shadow mode, denials are logged and counted but the request still
+// reaches the backend — useful for CI rollouts (verify a new whitelist
+// would not break anything) and incident response (find out what would
+// be blocked before flipping the switch).
+func serve(st *wafState, shadow bool, auditW *os.File, w http.ResponseWriter, r *http.Request) {
+	shadowLabel := "false"
+	if shadow {
+		shadowLabel = "true"
+	}
+	if family, count, ok := st.bf.check(r); ok {
+		log.Printf("[bf-deny] ip=%s family=%s distinct=%d", clientIP(r), family, count)
+		fmt.Fprintf(auditW, "%s %s%s -> 429 (bruteforce family=%s)\n",
+			r.Method, r.URL.Path, queryString(r), family)
+		metricDenials.WithLabelValues("bruteforce", shadowLabel).Inc()
+		if !shadow {
+			metricRequests.WithLabelValues(r.Method, "denied").Inc()
+			http.Error(w, "rate limit", http.StatusTooManyRequests)
+			return
+		}
+	}
+	if st.seqMatcher != nil {
+		if sid := extractSession(r); sid != "" {
+			if ok, reason := st.seqMatcher.Allow(sid, r.Method, normalisePath(r.URL.Path)); !ok {
+				log.Printf("[seq-deny] sid=%s reason=%q", sid, reason)
+				fmt.Fprintf(auditW, "%s %s%s -> 403 (%s)\n",
+					r.Method, r.URL.Path, queryString(r), reason)
+				metricDenials.WithLabelValues("sequence", shadowLabel).Inc()
+				if !shadow {
+					metricRequests.WithLabelValues(r.Method, "denied").Inc()
+					http.Error(w, "sequence: "+reason, http.StatusForbidden)
+					return
+				}
+			}
+		}
+	}
+	rec := &statusRec{ResponseWriter: w, code: 200}
+	st.corazaHandler.ServeHTTP(rec, r)
+	if rec.code >= 400 {
+		fmt.Fprintf(auditW, "%s %s%s -> %d\n", r.Method, r.URL.Path, queryString(r), rec.code)
+		metricDenials.WithLabelValues("coraza", shadowLabel).Inc()
+		metricRequests.WithLabelValues(r.Method, "denied").Inc()
+		return
+	}
+	metricRequests.WithLabelValues(r.Method, "allowed").Inc()
 }
 
 type statusRec struct {

@@ -48,7 +48,8 @@ func readLines(path string) ([]string, error) {
 
 func run() error {
 	var (
-		in            = flag.String("in", "", "input pcap file (required)")
+		in            = flag.String("in", "", "input pcap file (mutually exclusive with -iface)")
+		iface         = flag.String("iface", "", "live capture interface, e.g. eth0 (mutually exclusive with -in); pipeline runs until SIGINT")
 		out           = flag.String("out", "whitelist.conf", "output SecRule file")
 		bpf           = flag.String("bpf", "tcp", "BPF filter applied to the pcap")
 		ruleID        = flag.Int("rule-id", 1000000, "first SecRule id")
@@ -67,9 +68,12 @@ func run() error {
 		seqMinCount   = flag.Uint64("sequence-min-count", 2, "drop edges seen fewer than this many times — noise floor for the sequence graph")
 	)
 	flag.Parse()
-	if *in == "" {
+	if *in == "" && *iface == "" {
 		flag.Usage()
-		return fmt.Errorf("missing -in")
+		return fmt.Errorf("specify either -in or -iface")
+	}
+	if *in != "" && *iface != "" {
+		return fmt.Errorf("-in and -iface are mutually exclusive")
 	}
 
 	var engine port.InferenceEngine
@@ -112,8 +116,16 @@ func run() error {
 		tpl = t
 	}
 
+	var src port.PacketSource
+	if *iface != "" {
+		src = pcap.NewLiveSource(*iface, *bpf)
+		log.Printf("wafcurs: live capture on %s (filter=%q) — Ctrl-C to stop", *iface, *bpf)
+	} else {
+		src = pcap.NewFileSource(*in, *bpf)
+	}
+
 	p := &pipeline.Pipeline{
-		Source:    pcap.NewFileSource(*in, *bpf),
+		Source:    src,
 		Assembler: pcap.NewAssembler(),
 		Extractor: httpparse.NewExtractor(),
 		Profiler: profiler.NewWithSampler(model.SamplerConfig{
