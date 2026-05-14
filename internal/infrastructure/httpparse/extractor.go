@@ -82,11 +82,14 @@ func (e *Extractor) Extract(ctx context.Context, in <-chan *model.HTTPRequest) (
 	return out, nil
 }
 
-// numericSeg and uuidSeg collapse high-cardinality path segments so the
-// profiler buckets `/users/1`, `/users/2`, … under a single endpoint.
+// Stream-normaliser segment patterns. Order is significant — uuidSeg first
+// (most specific), then md5/sha hex of fixed lengths, then plain digits.
+// Plain hex without a fixed-length anchor would over-match common slugs and
+// is left to the offline templater.
 var (
 	numericSeg = regexp.MustCompile(`^\d+$`)
 	uuidSeg    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	hexSeg     = regexp.MustCompile(`^[0-9a-f]{32}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$`) // md5 / sha1 / sha256
 )
 
 func normalisePath(p string) string {
@@ -96,10 +99,12 @@ func normalisePath(p string) string {
 	parts := strings.Split(p, "/")
 	for i, seg := range parts {
 		switch {
-		case numericSeg.MatchString(seg):
-			parts[i] = "{id}"
 		case uuidSeg.MatchString(seg):
 			parts[i] = "{uuid}"
+		case hexSeg.MatchString(seg):
+			parts[i] = "{hash}"
+		case numericSeg.MatchString(seg):
+			parts[i] = "{id}"
 		}
 	}
 	return strings.Join(parts, "/")
@@ -115,6 +120,8 @@ func (e *Extractor) parse(req *model.HTTPRequest) *model.ParsedRequest {
 		Endpoint:    normalisePath(req.URL.Path),
 		RawPath:     req.URL.Path,
 		ContentType: ct,
+		BodyLen:     len(req.Body),
+		SessionID:   sessionID(req),
 	}
 	for k, vs := range req.URL.Query() {
 		for _, v := range vs {
@@ -182,6 +189,25 @@ func (e *Extractor) extractCookies(req *model.HTTPRequest, out *model.ParsedRequ
 			Source: model.ParamCookie,
 		})
 	}
+}
+
+// sessionID returns an anonymous correlator for grouping requests into
+// sessions: the value of the first session-shaped cookie found
+// (PHPSESSID, JSESSIONID, sessionid, session, SID, connect.sid). Returns
+// "" if no such cookie exists — those requests are anonymous and the
+// sequence-tracker treats each as an independent zero-history session.
+func sessionID(req *model.HTTPRequest) string {
+	if req == nil {
+		return ""
+	}
+	stub := &http.Request{Header: req.Header}
+	for _, c := range stub.Cookies() {
+		switch strings.ToLower(c.Name) {
+		case "phpsessid", "jsessionid", "sessionid", "session", "sid", "connect.sid":
+			return c.Value
+		}
+	}
+	return ""
 }
 
 // canonicalContentType strips parameters and lowercases the media type so

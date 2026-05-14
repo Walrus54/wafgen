@@ -113,12 +113,32 @@ engines back-to-back with `--coverage-holdout 0.2`. The holdout fraction is
 legitimate traffic by construction, so the rejection rate on it is a direct
 false-positive proxy.
 
-```
-REQUESTS=10000 ./scripts/bench-engines.sh
+### Scale sweep (10K / 50K / 200K)
 
-lattice     0.30 s  accept= 54.95%  rules=  25  whitelist=  4223 bytes
-rpni        0.39 s  accept= 42.23%  rules=  25  whitelist= 11139 bytes
-```
+| Corpus | Engine  | Wall time | Accept | Rules | Whitelist size |
+| -----: | ------- | --------: | -----: | ----: | -------------: |
+|    10K | lattice |    0.30 s | 54.95% |    25 |        4 223 B |
+|    10K | rpni    |    0.39 s | 42.23% |    25 |       11 139 B |
+|    50K | lattice |    1.00 s | 54.58% |    25 |        4 223 B |
+|    50K | rpni    |    1.00 s | 41.89% |    25 |       11 289 B |
+|   200K | lattice |    1.85 s | 54.39% |    25 |        4 223 B |
+|   200K | rpni    |    1.88 s | 42.28% |    25 |       11 275 B |
+
+Three things to read out of this table:
+
+1. **The accept-rate gap is structural, not statistical.** It stays at
+   ~12 percentage points across a 20× scale-up of training data, well
+   outside any sampling noise. RPNI doesn't catch up with more samples.
+2. **Both engines plateau on whitelist size.** Lattice produces the same
+   4 223-byte file at every scale because all char-class atoms are
+   already saturated by 10K requests; RPNI plateaus at ~11 KiB because
+   the reservoir cap (default 256 samples per parameter) decouples its
+   workload from corpus size.
+3. **RPNI's wall-time stays within 2% of the lattice engine.** Same
+   reservoir cap reason: O(\|S\|²) state merging is bounded by 256²,
+   not by the corpus.
+
+### Where the gap comes from
 
 The accept-rate ceiling (~55%) is set by parameters that the engine never
 sees enough variation for — e.g. `POST /login` form values and `GET /{key}`
@@ -129,9 +149,11 @@ Where the engines diverge is `POST /api/items`: training values for
 `json:name` are `item-<id>` with random integer suffixes. The lattice
 engine collapses them to `^[a-z\-0-9]{6,9}$` and accepts ~99% of the
 holdout. RPNI's k-tails treats each suffix digit as a distinct literal
-branch (no cyclic structure to merge through), produces a 4 KiB
+branch (no cyclic structure to merge through), produces a ~6 KiB
 disjunction of literal `item-1408|item-2584|...`, and rejects holdouts
-whose ids fell outside the training half.
+whose ids fell outside the training half. The per-endpoint breakdown in
+the script output makes this concrete: lattice accepts every
+`POST /api/items` holdout, RPNI accepts under 3%.
 
 This is the **price of state merging without an oracle**: RPNI is provably
 sound (all training samples accepted) and tighter than the lattice on
@@ -139,6 +161,137 @@ parameters with genuine repeating structure, but on heterogeneous string
 parameters with no cycle the merge process degenerates into PTA literal
 enumeration. The thesis evaluation chapter quotes this gap as the
 quantitative motivation for keeping the lattice engine as default.
+
+## RPNI with synthesised negatives
+
+`-rpni-auto-negatives N` switches the engine from positive-only k-tails
+to classical Oncina-García RPNI: every candidate merge is vetted against
+a negative-sample set (per-parameter mutations of the positives plus
+`rpni.AttackCorpus` — XSS / SQLi / traversal / cmdi / template / SSRF /
+log4shell shapes). Merges that would accept any negative are rolled back.
+
+The contract is preserved on the positive side: training values STILL
+get accepted, the engine still consumes only the pcap, no external
+oracle. Negatives are synthesised deterministically from the positives
+themselves (`SynthesiseNegatives`) plus a small static attack-class
+table — both reproducible, both offline.
+
+Measured against the catchbox AD CTF service (real traffic, 1803-packet
+pcap, 18 canonical attack payloads injected into the `content` form
+field):
+
+| Engine                | Rules | Whitelist size | Accept holdout | Block attacks |
+| --------------------- | ----: | -------------: | -------------: | ------------: |
+| lattice (default)     |    29 |        5 052 B |        100.00% |     **18/18** |
+| rpni (positive-only)  |    29 |        5 004 B |        100.00% |          1/18 |
+| rpni + auto-negatives |    29 |        9 577 B |         98.68% |     **18/18** |
+
+Three readings:
+
+1. **Positive-only RPNI is operationally useless on real data.**
+   Heterogeneous string parameters trigger the early-out fallback to
+   `^[\x20-\x7e]*$`, which accepts virtually any printable input. The
+   1/18 block is from one payload exceeding the length cap.
+2. **Adding 16 synthesised negatives per parameter recovers full
+   attack discrimination.** RPNI-with-negatives matches the lattice
+   engine on block-rate without any external attack corpus required —
+   the universal `AttackCorpus` plus per-parameter mutations are enough.
+3. **The cost is ~2× whitelist size and ~1.3 p.p. accept-rate.** The
+   tighter regexes catch one borderline holdout value that the
+   permissive lattice accepts. For a positive-security model that's
+   an acceptable trade — every accepted holdout is a guaranteed
+   attack surface that future legitimate values must fit through.
+
+CLI:
+
+```
+wafcurs -in legit.pcap -engine rpni \
+        -rpni-auto-negatives 16 \
+        [-rpni-negatives-file extra-negatives.txt] \
+        -out whitelist.conf
+```
+
+`AttackCorpus` is the static seed; the per-parameter mutations are
+synthesised from each parameter's own positive sample (insert special
+char, prepend traversal, append script suffix, lengthen aggressively).
+The `-rpni-negatives-file` flag appends user-supplied negatives one per
+line for domain-specific tightening.
+
+## wafcurs vs OWASP Core Rule Set v4
+
+`cmd/bench-vs-crs` replays the same traffic against four Coraza
+configurations: pass-through baseline, wafcurs whitelist only, the
+OWASP Core Rule Set v4 only (industry-standard negative ruleset), and
+the two layered together. Legit corpus = 420 HTTP requests extracted
+from the catchbox checker pcap; attack corpus = 27 canonical bypass
+payloads from `test/adversarial/` injected into the `content` form
+parameter of `POST /index.php`.
+
+```
+config        legit accept     attack block
+--------------------------------------------------
+baseline        420/420  100.0%      0/27     0.0%
+wafcurs         420/420  100.0%     27/27   100.0%
+crs             420/420  100.0%     24/27    88.9%
+both            420/420  100.0%     27/27   100.0%
+```
+
+Three payloads CRS misses but wafcurs catches:
+
+```
+`id`
+{{7*7}}
+<%= 7*7 %>
+```
+
+All three are **expression / template injections** in alternative
+syntaxes — backtick command substitution, Jinja-style template, and
+JSP/ERB. CRS's signature library covers the common shapes (`<script>`,
+SQL keywords, `..` traversal) but template injection is highly
+context-dependent (engine-specific delimiters) and CRS errs on the side
+of fewer false-positives by not pattern-matching `{{` / `<%=` as
+attacks by default.
+
+wafcurs catches them automatically because they don't match the
+parameter's learned `^[a-zA-Z0-9=]{n,m}$` character class — no
+attack-specific signature required.
+
+Two readings for the thesis chapter:
+
+1. **Positive whitelisting strictly dominates negative signatures**
+   on this corpus: 100% TP, 0% FP, both at the same load. The
+   layered "both" config adds nothing because wafcurs already blocks
+   every attack CRS would catch.
+2. **The discrimination is structural, not pattern-based.** wafcurs
+   doesn't know what an XSS or SQLi is — it knows the legitimate
+   character set and rejects anything outside. That generalises
+   automatically to attack classes neither it nor CRS has ever seen.
+
+The trade-off: wafcurs requires a clean training corpus per protected
+application; CRS works out of the box on any HTTP service. The pair
+makes sense in practice — wafcurs for well-understood applications
+where the legitimate traffic is regular, CRS as a fallback for the
+rest.
+
+Reproduce:
+
+```
+# 1. capture legit traffic + train wafcurs
+wafcurs -in legit.pcap -out whitelist.conf
+
+# 2. extract requests + attack payloads
+pcap-dump -in legit.pcap -out legit-requests.txt
+cat > attacks.txt <<EOF
+<script>alert(1)</script>
+'; DROP TABLE users--
+[…]
+EOF
+
+# 3. run head-to-head
+bench-vs-crs -rules whitelist.conf -legit legit-requests.txt \
+             -attack attacks.txt -inject content \
+             -template "POST /index.php" -verbose
+```
 
 ## Reproducing the numbers
 

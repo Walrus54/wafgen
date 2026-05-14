@@ -81,6 +81,88 @@ func TestRPNIDeterminism(t *testing.T) {
 	}
 }
 
+func TestRPNIWithNegativesRejectsThem(t *testing.T) {
+	// Same positives as TestRPNIGeneralisation. Without negatives the
+	// engine cheerfully merges into ^a+b$; with even one negative in the
+	// `a+b` language ("ab" → forbidden) the merge schedule rolls that
+	// merge back, producing a tighter DFA that still accepts every
+	// training value but rejects the negative.
+	samples := []string{"aab", "aaab", "aaaab", "aaaaab"}
+	negatives := []string{"ab", "xb", "aac", ""}
+
+	eng := &Engine{K: 2, MaxSamples: 256, Negatives: negatives}
+	pp := &model.ParameterProfile{Name: "p", Source: model.ParamQuery, Values: samples}
+	c := eng.constraintFor(pp)
+
+	re, err := regexp.Compile(c.Regex)
+	if err != nil {
+		t.Fatalf("invalid regex %q: %v", c.Regex, err)
+	}
+	for _, v := range samples {
+		if !re.MatchString(v) {
+			t.Errorf("training value %q rejected by %q", v, c.Regex)
+		}
+	}
+	for _, n := range negatives {
+		if re.MatchString(n) {
+			t.Errorf("negative %q accepted by %q (RPNI should have vetoed the merge)", n, c.Regex)
+		}
+	}
+}
+
+func TestRPNIPositiveOnlyStillWorks(t *testing.T) {
+	// Engine with no Negatives + no AutoNegatives must behave exactly like
+	// the pre-RPNI k-tails engine — this is the backward-compat contract.
+	samples := []string{"aab", "aaab", "aaaab", "aaaaab"}
+	ktails := &Engine{K: 2, MaxSamples: 256}
+	rpniNoNeg := &Engine{K: 2, MaxSamples: 256, Negatives: nil}
+	pp1 := &model.ParameterProfile{Name: "p", Source: model.ParamQuery, Values: samples}
+	pp2 := &model.ParameterProfile{Name: "p", Source: model.ParamQuery, Values: samples}
+	if ktails.constraintFor(pp1).Regex != rpniNoNeg.constraintFor(pp2).Regex {
+		t.Errorf("empty-negatives mode diverged from k-tails behaviour")
+	}
+}
+
+func TestRPNIAutoNegativesTightens(t *testing.T) {
+	// AutoNegatives synthesises mutations of the positives. For an
+	// integer-like sample, mutations like "../1" or "1' OR 1=1" should
+	// be rejected — proving the engine learned a tighter constraint
+	// than what positive-only k-tails would produce.
+	samples := []string{"1", "12", "123", "1234", "12345"}
+	eng := &Engine{K: 2, MaxSamples: 256, AutoNegatives: 16}
+	pp := &model.ParameterProfile{Name: "p", Source: model.ParamQuery, Values: samples}
+	c := eng.constraintFor(pp)
+
+	re, err := regexp.Compile(c.Regex)
+	if err != nil {
+		t.Fatalf("invalid regex %q: %v", c.Regex, err)
+	}
+	for _, v := range samples {
+		if !re.MatchString(v) {
+			t.Errorf("training value %q rejected by %q", v, c.Regex)
+		}
+	}
+	for _, n := range []string{`<script>`, `' OR 1=1`, `../etc/passwd`} {
+		if re.MatchString(n) {
+			t.Errorf("attack payload %q accepted by %q", n, c.Regex)
+		}
+	}
+}
+
+func TestSynthesiseNegativesDeterministic(t *testing.T) {
+	pos := []string{"alice", "bob", "charlie", "dave"}
+	a := SynthesiseNegatives(pos, 20)
+	b := SynthesiseNegatives(pos, 20)
+	if len(a) != len(b) {
+		t.Fatalf("non-deterministic length: %d vs %d", len(a), len(b))
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			t.Errorf("non-deterministic at [%d]: %q vs %q", i, a[i], b[i])
+		}
+	}
+}
+
 func TestRPNIIntegrationViaInfer(t *testing.T) {
 	prof := model.NewEndpointProfile(model.EndpointKey{Method: "GET", Endpoint: "/x"})
 	for _, v := range []string{"a", "b", "a", "b", "c"} {

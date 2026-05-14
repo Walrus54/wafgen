@@ -14,9 +14,33 @@ import (
 
 // Engine is a port.InferenceEngine that synthesises constraints by
 // learning a DFA per parameter and serialising it to a regex.
+//
+// Two merge strategies are available:
+//
+//   - k-tails (default, positive-only): merges any pair of states whose
+//     k-deep local subgraph is identical. Sound but over-generalises when
+//     the positive sample is sparse.
+//
+//   - classical RPNI (when Negatives or AutoNegatives is set): on top of
+//     k-tails, every candidate merge is also vetted against a set of
+//     negative samples; merges that would cause the DFA to accept any
+//     negative are rolled back. Strictly tighter than k-tails on the same
+//     positives; falls back to positive-only behaviour when Negatives is
+//     empty so callers can pass a pcap-only workload through unchanged.
 type Engine struct {
 	K          int // k-tails merge depth; 2..4 is the useful range
 	MaxSamples int // hard cap on training values fed to RPNI; protects O(n²)
+
+	// Negatives are per-Engine adversarial samples vetted against every
+	// candidate merge. When empty, the engine behaves as positive-only
+	// k-tails. Tests and the CLI populate this via SynthesiseNegatives or
+	// from a user-supplied file.
+	Negatives []string
+
+	// AutoNegatives, when set, instructs constraintFor to synthesise
+	// negatives from each parameter's own positive sample before running
+	// RPNI. Composes additively with the static Negatives field.
+	AutoNegatives int
 }
 
 func New() *Engine {
@@ -24,7 +48,7 @@ func New() *Engine {
 }
 
 func (e *Engine) Infer(_ context.Context, prof *model.EndpointProfile) (*model.EndpointRules, error) {
-	out := &model.EndpointRules{Key: prof.Key}
+	out := &model.EndpointRules{Key: prof.Key, MaxBodySize: prof.MaxBodySize}
 
 	for _, pp := range prof.Parameters {
 		out.Constraints = append(out.Constraints, e.constraintFor(pp))
@@ -68,7 +92,35 @@ func (e *Engine) constraintFor(pp *model.ParameterProfile) model.Constraint {
 	}
 
 	d := buildPTA(samples)
-	d = ktailsMerge(d, e.K)
+
+	negatives := e.negativesFor(samples)
+	if len(negatives) > 0 {
+		// Classical RPNI on the raw PTA. The merge schedule already does
+		// what k-tails would do (every locally-equivalent pair attempts a
+		// merge) but vetoes through the negative-sample check, producing
+		// a strictly tighter DFA. Running k-tails first would commit
+		// over-generalising merges that RPNI cannot un-do.
+		d = rpniMerge(d, samples, negatives)
+	} else {
+		d = ktailsMerge(d, e.K)
+	}
+
 	base.Regex = dfaToRegex(d)
 	return base
+}
+
+// negativesFor merges the engine's static Negatives list with freshly
+// synthesised mutations of the parameter's own positive sample, when
+// AutoNegatives is non-zero. The result is the negative-sample set
+// vetted against every RPNI merge for this parameter.
+func (e *Engine) negativesFor(positives []string) []string {
+	if e.AutoNegatives <= 0 && len(e.Negatives) == 0 {
+		return nil
+	}
+	var out []string
+	out = append(out, e.Negatives...)
+	if e.AutoNegatives > 0 {
+		out = append(out, SynthesiseNegatives(positives, e.AutoNegatives)...)
+	}
+	return out
 }

@@ -24,7 +24,7 @@ func New() *Engine {
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func (e *Engine) Infer(_ context.Context, prof *model.EndpointProfile) (*model.EndpointRules, error) {
-	out := &model.EndpointRules{Key: prof.Key}
+	out := &model.EndpointRules{Key: prof.Key, MaxBodySize: prof.MaxBodySize}
 
 	for _, pp := range prof.Parameters {
 		c := e.constraintFor(pp)

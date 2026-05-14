@@ -68,6 +68,27 @@ func TestEnumDetectedBeforeOverflow(t *testing.T) {
 	}
 }
 
+func TestMaxBodySizeTracksObservedMaximum(t *testing.T) {
+	prof := NewEndpointProfile(EndpointKey{Method: "POST", Endpoint: "/x"})
+	sizes := []int{128, 0, 4096, 512, 4097, 200}
+	for _, n := range sizes {
+		prof.Observe(&ParsedRequest{Method: "POST", Endpoint: "/x", BodyLen: n})
+	}
+	if got := prof.MaxBodySize; got != 4097 {
+		t.Errorf("MaxBodySize = %d, want 4097", got)
+	}
+}
+
+func TestMaxBodySizeStaysZeroForBodyless(t *testing.T) {
+	prof := NewEndpointProfile(EndpointKey{Method: "GET", Endpoint: "/x"})
+	for i := 0; i < 5; i++ {
+		prof.Observe(&ParsedRequest{Method: "GET", Endpoint: "/x", BodyLen: 0})
+	}
+	if prof.MaxBodySize != 0 {
+		t.Errorf("MaxBodySize = %d, want 0 (no body observed)", prof.MaxBodySize)
+	}
+}
+
 func TestDeterministicReservoir(t *testing.T) {
 	build := func() *ParameterProfile {
 		prof := NewEndpointProfileWithSampler(

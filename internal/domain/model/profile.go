@@ -72,6 +72,12 @@ type EndpointProfile struct {
 	Parameters   map[paramID]*ParameterProfile
 	ContentTypes map[string]uint64 // observed content-types → hit count
 
+	// Body-size bounds tracked across every Observe. MaxBodySize is later
+	// emitted as a REQUEST_BODY_LENGTH @gt guard so outsized payloads
+	// (zip-bombs, smuggled blobs) are dropped without ever touching the
+	// parameter rules.
+	MaxBodySize uint64
+
 	Sampler SamplerConfig
 }
 
@@ -97,6 +103,9 @@ func (p *EndpointProfile) Observe(req *ParsedRequest) {
 	p.Hits++
 	if req.ContentType != "" {
 		p.ContentTypes[req.ContentType]++
+	}
+	if req.BodyLen > 0 && uint64(req.BodyLen) > p.MaxBodySize {
+		p.MaxBodySize = uint64(req.BodyLen)
 	}
 	seen := make(map[paramID]struct{}, len(req.Parameters))
 	for _, param := range req.Parameters {

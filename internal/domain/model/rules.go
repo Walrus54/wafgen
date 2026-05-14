@@ -27,4 +27,5 @@ type EndpointRules struct {
 	Key                 EndpointKey
 	Constraints         []Constraint
 	AllowedContentTypes []string // empty → no content-type guard emitted
+	MaxBodySize         uint64   // 0 → no body-size guard emitted
 }
