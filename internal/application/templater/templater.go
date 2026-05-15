@@ -102,68 +102,114 @@ func (t *Templater) onePass(profiles []*model.EndpointProfile) ([]*model.Endpoin
 	return out, changed
 }
 
-// mergeGroup finds the segment column that yields the largest valid merge
-// (≥ MinGroupSize, all values matching a single char-class) and folds the
-// matching profiles together. Returns the new profile slice and whether a
-// merge actually happened.
+// mergeGroup finds the column-set (one or more positions) that yields
+// the largest valid merge (≥ MinGroupSize, every column in the set
+// classifying into a single template variable). Multi-column merges
+// catch endpoints like `/uploads/<md5>/<filename>` where one column
+// alone isn't unique enough to dominate the group but the pair is —
+// the old single-column scan left those as N untemplated literals.
+//
+// Selection rule when several candidates tie on group size:
+//   - prefer the LARGER column-set (more wildcards → fewer surviving
+//     literals downstream → fewer per-endpoint Coraza blocks);
+//   - tie-break by lexicographically earliest signature for
+//     determinism.
+//
+// Complexity: O(2^segments × group). Path depths are small in
+// practice (≤8), so the subset-enumeration cost is bounded.
 func (t *Templater) mergeGroup(group []*model.EndpointProfile) ([]*model.EndpointProfile, bool) {
 	segs := splitPath(group[0].Key.Endpoint)
-	bestCol := -1
-	bestKey := ""
-	bestVar := ""
-	bestMembers := []*model.EndpointProfile(nil)
+	if len(segs) == 0 {
+		return nil, false
+	}
 
-	for col := 0; col < len(segs); col++ {
-		// Group by signature where col is wild-carded.
+	type candidate struct {
+		cols    []int
+		vars    []string
+		sig     string
+		members []*model.EndpointProfile
+	}
+	var best *candidate
+
+	// Enumerate every non-empty subset of segment columns. Skip subsets
+	// that include a column already templatised (`{id}` etc.) since the
+	// upstream stream-normaliser handled those.
+	for mask := 1; mask < (1 << len(segs)); mask++ {
+		cols := bitsToCols(mask, len(segs))
+		if anyTemplatised(segs, cols) {
+			continue
+		}
+
+		// Build the signature: wildcard the selected columns, keep the
+		// rest literal. Profiles agreeing on the signature form a group.
 		sigGroups := map[string][]*model.EndpointProfile{}
 		for _, p := range group {
 			s := splitPath(p.Key.Endpoint)
-			s[col] = "*"
+			if len(s) != len(segs) {
+				continue
+			}
+			for _, c := range cols {
+				s[c] = "*"
+			}
 			sigGroups[strings.Join(s, "/")] = append(sigGroups[strings.Join(s, "/")], p)
 		}
+
 		for sig, members := range sigGroups {
 			if len(members) < t.MinGroupSize {
 				continue
 			}
-			// Inspect actual values at this column across members. All values
-			// must share one char-class for a valid template.
-			values := make([]string, 0, len(members))
-			for _, m := range members {
-				values = append(values, splitPath(m.Key.Endpoint)[col])
+			// Every column in the subset must independently classify
+			// across the group. If any one column has heterogeneous
+			// values, the whole subset is invalid — we don't want to
+			// blindly wildcard a column whose values are e.g. enum tokens.
+			vars := make([]string, len(cols))
+			ok := true
+			for i, c := range cols {
+				colVals := make([]string, 0, len(members))
+				for _, m := range members {
+					colVals = append(colVals, splitPath(m.Key.Endpoint)[c])
+				}
+				if alreadyTemplatised(colVals) {
+					ok = false
+					break
+				}
+				v, classOK := classifyValues(colVals)
+				if !classOK {
+					ok = false
+					break
+				}
+				vars[i] = v
 			}
-			if alreadyTemplatised(values) {
-				continue // segment is already {id}, {uuid}, … — skip
-			}
-			variable, ok := classifyValues(values)
 			if !ok {
 				continue
 			}
-			if len(members) > len(bestMembers) {
-				bestCol = col
-				bestKey = sig
-				bestVar = variable
-				bestMembers = members
+
+			if best == nil ||
+				len(members) > len(best.members) ||
+				(len(members) == len(best.members) && len(cols) > len(best.cols)) ||
+				(len(members) == len(best.members) && len(cols) == len(best.cols) && sig < best.sig) {
+				best = &candidate{cols: cols, vars: vars, sig: sig, members: members}
 			}
 		}
 	}
 
-	if bestCol < 0 {
+	if best == nil {
 		return nil, false
 	}
 
-	// Build the new template path and merge member profiles.
-	templateSegs := strings.Split(bestKey, "/")
-	templateSegs[bestCol] = bestVar
+	templateSegs := strings.Split(best.sig, "/")
+	for i, c := range best.cols {
+		templateSegs[c] = best.vars[i]
+	}
 	newKey := model.EndpointKey{
 		Method:   group[0].Key.Method,
 		Endpoint: strings.Join(templateSegs, "/"),
 	}
-	merged := mergeProfiles(newKey, bestMembers)
+	merged := mergeProfiles(newKey, best.members)
 
-	// Carry forward profiles that weren't part of the merge.
 	out := []*model.EndpointProfile{merged}
 	skip := map[*model.EndpointProfile]bool{}
-	for _, m := range bestMembers {
+	for _, m := range best.members {
 		skip[m] = true
 	}
 	for _, p := range group {
@@ -172,6 +218,25 @@ func (t *Templater) mergeGroup(group []*model.EndpointProfile) ([]*model.Endpoin
 		}
 	}
 	return out, true
+}
+
+func bitsToCols(mask, n int) []int {
+	out := make([]int, 0, n)
+	for i := 0; i < n; i++ {
+		if mask&(1<<i) != 0 {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func anyTemplatised(segs []string, cols []int) bool {
+	for _, c := range cols {
+		if alreadyVar.MatchString(segs[c]) {
+			return true
+		}
+	}
+	return false
 }
 
 func mergeProfiles(key model.EndpointKey, members []*model.EndpointProfile) *model.EndpointProfile {

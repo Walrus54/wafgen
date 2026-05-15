@@ -125,6 +125,38 @@ func TestTemplaterCollapsesBase64(t *testing.T) {
 	}
 }
 
+func TestTemplaterMultiColumnMerge(t *testing.T) {
+	// `/uploads/<hash>/<filename>` — two simultaneously-varying columns.
+	// Single-column wildcarding can't merge these because removing only
+	// one column still leaves a unique signature per profile.
+	in := make(chan *model.EndpointProfile, 8)
+	uploads := []string{
+		"/uploads/abc1230000000000000000000000000a/fileone",
+		"/uploads/def4560000000000000000000000000b/filetwo",
+		"/uploads/789abc0000000000000000000000000c/filethree",
+		"/uploads/111222000000000000000000000000ff/filefour",
+	}
+	for _, ep := range uploads {
+		p := model.NewEndpointProfile(model.EndpointKey{Method: "GET", Endpoint: ep})
+		p.Hits = 1
+		in <- p
+	}
+	close(in)
+	out, _ := New().Template(context.Background(), in)
+	var endpoints []string
+	for p := range out {
+		endpoints = append(endpoints, p.Key.Endpoint)
+	}
+	if len(endpoints) != 1 {
+		t.Fatalf("expected 1 merged profile, got %d: %v", len(endpoints), endpoints)
+	}
+	// Both segments should be templatised. The hash column is uniform
+	// length hex → {hash}; the filename column is generic alnum → {key}.
+	if endpoints[0] != "/uploads/{hash}/{key}" {
+		t.Errorf("expected /uploads/{hash}/{key}, got %q", endpoints[0])
+	}
+}
+
 func TestTemplaterRespectsMinGroupSize(t *testing.T) {
 	in := make(chan *model.EndpointProfile, 4)
 	for _, ep := range []string{
