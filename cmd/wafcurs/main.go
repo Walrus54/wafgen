@@ -4,7 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -22,11 +22,13 @@ import (
 	"github.com/walrus/wafcurs/internal/infrastructure/inference/rpni"
 	"github.com/walrus/wafcurs/internal/infrastructure/pcap"
 	"github.com/walrus/wafcurs/internal/infrastructure/profiler"
+	"github.com/walrus/wafcurs/internal/logging"
 )
 
 func main() {
 	if err := run(); err != nil {
-		log.Fatal(err)
+		slog.Error("wafcurs failed", "err", err)
+		os.Exit(1)
 	}
 }
 
@@ -66,8 +68,11 @@ func run() error {
 		rpniNegFile   = flag.String("rpni-negatives-file", "", "file with one negative sample per line; appended to AttackCorpus when -rpni-auto-negatives > 0 or used alone otherwise")
 		seqOut        = flag.String("sequence-graph", "", "write a session-aware endpoint transition graph (JSON) to this path; empty disables the stage")
 		seqMinCount   = flag.Uint64("sequence-min-count", 2, "drop edges seen fewer than this many times — noise floor for the sequence graph")
+		logLevel      = flag.String("log-level", "info", "slog level: debug | info | warn | error")
+		logFormat     = flag.String("log-format", "text", "slog format: text | json")
 	)
 	flag.Parse()
+	logging.Setup(*logLevel, *logFormat)
 	if *in == "" && *iface == "" {
 		flag.Usage()
 		return fmt.Errorf("specify either -in or -iface")
@@ -119,7 +124,7 @@ func run() error {
 	var src port.PacketSource
 	if *iface != "" {
 		src = pcap.NewLiveSource(*iface, *bpf)
-		log.Printf("wafcurs: live capture on %s (filter=%q) — Ctrl-C to stop", *iface, *bpf)
+		slog.Info("live capture started", "iface", *iface, "bpf", *bpf)
 	} else {
 		src = pcap.NewFileSource(*in, *bpf)
 	}

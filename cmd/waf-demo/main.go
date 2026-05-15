@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -27,6 +28,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/walrus/wafcurs/internal/application/sequence"
+	"github.com/walrus/wafcurs/internal/logging"
 )
 
 var (
@@ -60,17 +62,22 @@ func main() {
 	seqGraph := flag.String("sequence-graph", "", "JSON file with the learned endpoint transition graph (from wafcurs -sequence-graph); empty disables session-aware enforcement")
 	shadow := flag.Bool("shadow", false, "shadow mode: log denials but forward the request to the backend anyway (CI / staging)")
 	metricsAddr := flag.String("metrics", "", "Prometheus /metrics listen address, e.g. :9091; empty disables")
+	logLevel := flag.String("log-level", "info", "slog level: debug | info | warn | error")
+	logFormat := flag.String("log-format", "text", "slog format: text (human) | json (machine)")
 	flag.Parse()
+	logging.Setup(*logLevel, *logFormat)
 
 	auditW, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
-		log.Fatalf("audit log: %v", err)
+		slog.Error("open audit log", "err", err)
+		os.Exit(1)
 	}
 	defer auditW.Close()
 
 	backendURL, err := url.Parse(*backend)
 	if err != nil {
-		log.Fatalf("backend url: %v", err)
+		slog.Error("parse backend URL", "err", err)
+		os.Exit(1)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(backendURL)
 	origDirector := proxy.Director
@@ -81,7 +88,8 @@ func main() {
 
 	state, err := loadState(*rules, *seqGraph, *bfThreshold, *bfWindow, proxy, *shadow)
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("initial state load", "err", err)
+		os.Exit(1)
 	}
 	var stateP atomic.Pointer[wafState]
 	stateP.Store(state)
@@ -92,7 +100,8 @@ func main() {
 	// instead of a broken WAF.
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		log.Fatalf("fsnotify: %v", err)
+		slog.Error("fsnotify init", "err", err)
+		os.Exit(1)
 	}
 	defer watcher.Close()
 	for _, p := range append(strings.Split(*rules, ","), *seqGraph) {
@@ -101,7 +110,7 @@ func main() {
 			continue
 		}
 		if err := watcher.Add(p); err != nil {
-			log.Printf("watch %s: %v", p, err)
+			slog.Warn("fsnotify add failed", "path", p, "err", err)
 		}
 	}
 	go func() {
@@ -123,14 +132,15 @@ func main() {
 				debounce = nil
 				ns, err := loadState(*rules, *seqGraph, *bfThreshold, *bfWindow, proxy, *shadow)
 				if err != nil {
-					log.Printf("[reload-err] %v (keeping previous state)", err)
+					slog.Error("reload failed; keeping previous state", "err", err)
 					metricReloadErrors.Inc()
 					continue
 				}
 				stateP.Store(ns)
 				metricReloads.Inc()
-				log.Printf("[reload] new state loaded (%d templated families, sequence=%v)",
-					len(ns.prefixes), ns.seqMatcher != nil)
+				slog.Info("reload: new state loaded",
+					"templated_families", len(ns.prefixes),
+					"sequence_enabled", ns.seqMatcher != nil)
 			}
 		}
 	}()
@@ -144,9 +154,9 @@ func main() {
 		go func() {
 			mux := http.NewServeMux()
 			mux.Handle("/metrics", promhttp.Handler())
-			log.Printf("metrics: listening on %s/metrics", *metricsAddr)
+			slog.Info("metrics server starting", "addr", *metricsAddr)
 			if err := http.ListenAndServe(*metricsAddr, mux); err != nil {
-				log.Printf("metrics server: %v", err)
+				slog.Error("metrics server", "err", err)
 			}
 		}()
 	}
@@ -155,14 +165,15 @@ func main() {
 	if *shadow {
 		mode = "shadow"
 	}
-	log.Printf("waf: listening on %s (mode=%s) backend=%s rules=%s", *listen, mode, *backend, *rules)
+	slog.Info("waf starting", "addr", *listen, "mode", mode, "backend", *backend, "rules", *rules)
 	srv := &http.Server{Addr: *listen, Handler: wrapped}
 	go func() {
 		<-context.Background().Done()
 		srv.Shutdown(context.Background())
 	}()
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
+		slog.Error("listen", "err", err)
+		os.Exit(1)
 	}
 }
 
@@ -249,7 +260,7 @@ func serve(st *wafState, shadow bool, auditW *os.File, w http.ResponseWriter, r 
 		shadowLabel = "true"
 	}
 	if family, count, ok := st.bf.check(r); ok {
-		log.Printf("[bf-deny] ip=%s family=%s distinct=%d", clientIP(r), family, count)
+		slog.Info("bruteforce deny", "ip", clientIP(r), "family", family, "distinct", count, "shadow", shadow)
 		fmt.Fprintf(auditW, "%s %s%s -> 429 (bruteforce family=%s)\n",
 			r.Method, r.URL.Path, queryString(r), family)
 		metricDenials.WithLabelValues("bruteforce", shadowLabel).Inc()
@@ -262,7 +273,7 @@ func serve(st *wafState, shadow bool, auditW *os.File, w http.ResponseWriter, r 
 	if st.seqMatcher != nil {
 		if sid := extractSession(r); sid != "" {
 			if ok, reason := st.seqMatcher.Allow(sid, r.Method, normalisePath(r.URL.Path)); !ok {
-				log.Printf("[seq-deny] sid=%s reason=%q", sid, reason)
+				slog.Info("sequence deny", "sid", sid, "reason", reason, "shadow", shadow)
 				fmt.Fprintf(auditW, "%s %s%s -> 403 (%s)\n",
 					r.Method, r.URL.Path, queryString(r), reason)
 				metricDenials.WithLabelValues("sequence", shadowLabel).Inc()
