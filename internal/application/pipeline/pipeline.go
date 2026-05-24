@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"runtime"
 	"sync"
 
@@ -101,8 +101,11 @@ func (p *Pipeline) inferStage(ctx context.Context, in <-chan *model.EndpointProf
 						// Surface the failure rather than silently dropping
 						// the endpoint from the whitelist — a missing rule
 						// is a hole in the WAF that's invisible without this.
-						log.Printf("inference: %s %s: %v (endpoint skipped, %d hits lost)",
-							prof.Key.Method, prof.Key.Endpoint, err, prof.Hits)
+						slog.Error("inference failed; endpoint skipped",
+							"method", prof.Key.Method,
+							"endpoint", prof.Key.Endpoint,
+							"hits_lost", prof.Hits,
+							"err", err)
 						continue
 					}
 					if rules == nil {

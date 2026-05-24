@@ -55,22 +55,6 @@ func buildPTA(samples []string) *dfa {
 	return d
 }
 
-// alphabet returns the sorted set of bytes used by any transition.
-func (d *dfa) alphabet() []byte {
-	seen := map[byte]struct{}{}
-	for _, st := range d.states {
-		for b := range st.trans {
-			seen[b] = struct{}{}
-		}
-	}
-	out := make([]byte, 0, len(seen))
-	for b := range seen {
-		out = append(out, b)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
-	return out
-}
-
 // clone returns a deep copy of the DFA — state graph + transitions. Used
 // by the classical RPNI merge to checkpoint before a candidate merge so
 // the speculation can be discarded if it accepts a negative sample.
