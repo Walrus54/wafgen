@@ -1,74 +1,30 @@
 package inference
 
-import "unicode"
+import "github.com/walrus/wafcurs/internal/domain/model"
 
-// charClass is the bitmask of character categories seen in a value sample.
-// Each atom is mutually disjoint, so the bit pattern uniquely encodes
-// which slices of the alphabet were actually observed — `[a-f]` only and
-// "saw both [a-f] and [g-z]" are now distinct masks. Earlier revisions
-// OR'd `clsLowerAlpha` onto every a–f character, which made those two
-// states indistinguishable and silently produced `[a-f]` regexes that
-// reject legitimate lowercase values like "book".
-type charClass uint16
+// The character classification itself lives in the domain (model.CharClass);
+// these aliases keep regexForClass — the regex-rendering policy — readable
+// without sprinkling `model.` across every atom reference.
+type charClass = model.CharClass
 
 const (
-	clsDigit      charClass = 1 << iota
-	clsLowerHex             // [a-f] only
-	clsUpperHex             // [A-F] only
-	clsLowerAlpha           // [g-z] only
-	clsUpperAlpha           // [G-Z] only
-	clsUnderscore
-	clsDash
-	clsDot
-	clsSlash
-	clsPlus
-	clsEquals
-	clsSpace
-	clsPrintable
-	clsOther // anything else (still printable ASCII falls in clsPrintable)
+	clsDigit      = model.ClassDigit
+	clsLowerHex   = model.ClassLowerHex
+	clsUpperHex   = model.ClassUpperHex
+	clsLowerAlpha = model.ClassLowerAlpha
+	clsUpperAlpha = model.ClassUpperAlpha
+	clsUnderscore = model.ClassUnderscore
+	clsDash       = model.ClassDash
+	clsDot        = model.ClassDot
+	clsSlash      = model.ClassSlash
+	clsPlus       = model.ClassPlus
+	clsEquals     = model.ClassEquals
+	clsSpace      = model.ClassSpace
+	clsPrintable  = model.ClassPrintable
+	clsOther      = model.ClassOther
 )
 
-func classify(r rune) charClass {
-	switch {
-	case r >= '0' && r <= '9':
-		return clsDigit
-	case r >= 'a' && r <= 'f':
-		return clsLowerHex
-	case r >= 'A' && r <= 'F':
-		return clsUpperHex
-	case r >= 'g' && r <= 'z':
-		return clsLowerAlpha
-	case r >= 'G' && r <= 'Z':
-		return clsUpperAlpha
-	case r == '_':
-		return clsUnderscore
-	case r == '-':
-		return clsDash
-	case r == '.':
-		return clsDot
-	case r == '/':
-		return clsSlash
-	case r == '+':
-		return clsPlus
-	case r == '=':
-		return clsEquals
-	case r == ' ':
-		return clsSpace
-	case unicode.IsPrint(r) && r < 0x80:
-		return clsPrintable
-	default:
-		return clsOther
-	}
-}
-
-// classOf returns the union of categories every rune of s belongs to.
-func classOf(s string) charClass {
-	var c charClass
-	for _, r := range s {
-		c |= classify(r)
-	}
-	return c
-}
+func classOf(s string) charClass { return model.ClassOf(s) }
 
 // regexForClass picks the tightest character set covering the bitmask.
 // Specific masks first; falls through to a bracket-expression builder
@@ -108,8 +64,16 @@ func regexForClass(c charClass) string {
 		return `[a-fA-F0-9]`
 	}
 
-	// Anything outside the curated atoms collapses to printable ASCII.
-	if c&(clsPrintable|clsOther) != 0 {
+	// clsOther means we saw a control char, DEL, or a non-ASCII rune. Collapsing
+	// to `[\x20-\x7e]` here would REJECT the very value that set the bit (the
+	// model is a whitelist — it must accept all training data), so widen to
+	// "any character incl. newline" and rely on the length bound instead.
+	if c&clsOther != 0 {
+		return `[\s\S]`
+	}
+	// Printable ASCII punctuation we don't model as its own atom (':', '@',
+	// ',', '%', …) collapses to the printable range — sound, just looser.
+	if c&clsPrintable != 0 {
 		return `[\x20-\x7e]`
 	}
 
