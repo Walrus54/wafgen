@@ -29,6 +29,10 @@ type Extractor struct {
 	XPrefixHeaders bool
 	// CaptureCookies profiles every cookie observed on the request.
 	CaptureCookies bool
+
+	// allowSet is the canonicalised HeaderAllowlist, built once per Extract run
+	// (before workers spawn) so the hot path doesn't rebuild it per request.
+	allowSet map[string]struct{}
 }
 
 // DefaultHeaderAllowlist is the conservative set captured by NewExtractor.
@@ -41,16 +45,29 @@ var DefaultHeaderAllowlist = []string{
 }
 
 func NewExtractor() *Extractor {
-	return &Extractor{
+	e := &Extractor{
 		Workers:         runtime.GOMAXPROCS(0),
 		BufferSz:        256,
 		HeaderAllowlist: DefaultHeaderAllowlist,
 		XPrefixHeaders:  true,
 		CaptureCookies:  true,
 	}
+	e.buildAllowSet()
+	return e
+}
+
+// buildAllowSet canonicalises HeaderAllowlist into the lookup set. Called from
+// NewExtractor and again at the top of Extract so a caller-mutated allowlist is
+// honoured; both run before any worker reads the map, so it stays race-free.
+func (e *Extractor) buildAllowSet() {
+	e.allowSet = make(map[string]struct{}, len(e.HeaderAllowlist))
+	for _, h := range e.HeaderAllowlist {
+		e.allowSet[http.CanonicalHeaderKey(h)] = struct{}{}
+	}
 }
 
 func (e *Extractor) Extract(ctx context.Context, in <-chan *model.HTTPRequest) (<-chan *model.ParsedRequest, error) {
+	e.buildAllowSet()
 	out := make(chan *model.ParsedRequest, e.BufferSz)
 	var wg sync.WaitGroup
 	for i := 0; i < e.Workers; i++ {
@@ -150,10 +167,6 @@ func (e *Extractor) extractHeaders(req *model.HTTPRequest, out *model.ParsedRequ
 	if len(e.HeaderAllowlist) == 0 && !e.XPrefixHeaders {
 		return
 	}
-	allow := make(map[string]struct{}, len(e.HeaderAllowlist))
-	for _, h := range e.HeaderAllowlist {
-		allow[http.CanonicalHeaderKey(h)] = struct{}{}
-	}
 	for name, values := range req.Header {
 		canon := http.CanonicalHeaderKey(name)
 		// Cookies are extracted separately so they bucket cleanly into
@@ -161,7 +174,7 @@ func (e *Extractor) extractHeaders(req *model.HTTPRequest, out *model.ParsedRequ
 		if canon == "Cookie" {
 			continue
 		}
-		_, ok := allow[canon]
+		_, ok := e.allowSet[canon]
 		if !ok && !(e.XPrefixHeaders && strings.HasPrefix(canon, "X-")) {
 			continue
 		}

@@ -3,6 +3,7 @@ package model
 import (
 	"hash/fnv"
 	"math/rand"
+	"unicode/utf8"
 )
 
 // SamplerConfig bounds the memory footprint of a profile. ReservoirSize caps
@@ -61,6 +62,16 @@ type ParameterProfile struct {
 	Distinct         map[string]struct{}
 	DistinctOverflow bool
 	Optional         bool
+
+	// Aggregates folded over EVERY observed value (not just the Values
+	// reservoir), so the lattice inference engine is independent of both the
+	// non-deterministic arrival order and reservoir eviction. ClassUnion is the
+	// union of character categories; AllInteger / AllUUID stay true only while
+	// every value seen so far matched. MinLen / MaxLen are rune counts to line
+	// up with RE2 `{m,n}` quantifier semantics.
+	ClassUnion CharClass
+	AllInteger bool
+	AllUUID    bool
 
 	rng *rand.Rand
 }
@@ -139,12 +150,23 @@ func newParameterProfile(name string, src ParamSource) *ParameterProfile {
 
 func (pp *ParameterProfile) observe(value string, cfg SamplerConfig) {
 	pp.Seen++
-	l := len(value)
+	l := utf8.RuneCountInString(value)
 	if pp.Seen == 1 || l < pp.MinLen {
 		pp.MinLen = l
 	}
 	if l > pp.MaxLen {
 		pp.MaxLen = l
+	}
+
+	// Fold classification over the full stream. On the first value seed the
+	// AllInteger / AllUUID flags; afterwards they can only be cleared.
+	pp.ClassUnion |= ClassOf(value)
+	if pp.Seen == 1 {
+		pp.AllInteger = IsAllDigits(value)
+		pp.AllUUID = IsCanonicalUUID(value)
+	} else {
+		pp.AllInteger = pp.AllInteger && IsAllDigits(value)
+		pp.AllUUID = pp.AllUUID && IsCanonicalUUID(value)
 	}
 
 	if !pp.DistinctOverflow {

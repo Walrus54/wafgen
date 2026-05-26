@@ -10,3 +10,5 @@
 /bench/
 /bench-vs-crs
 /pcap-dump
+audit.log
+.~lock.*#

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"unicode/utf8"
 
 	"github.com/walrus/wafcurs/internal/domain/model"
 )
@@ -89,32 +90,53 @@ func (e *Engine) constraintFor(pp *model.ParameterProfile) model.Constraint {
 		return base
 	}
 
+	// Whole-stream aggregates: for live/profiled inputs (Seen > 0) read the
+	// folds tracked over every value, so the result can't drift with reservoir
+	// eviction or worker arrival order. Seen == 0 fixtures derive them from the
+	// Values slice they populated directly.
+	var allUUID, allInt bool
+	var cls charClass
+	if pp.Seen > 0 {
+		allUUID, allInt, cls = pp.AllUUID, pp.AllInteger, pp.ClassUnion
+	} else {
+		allUUID = allMatch(pp.Values, uuidRe)
+		allInt = allInteger(pp.Values)
+		for _, v := range pp.Values {
+			cls |= classOf(v)
+		}
+	}
+
 	// UUID: every value matches the canonical UUID pattern.
-	if allMatch(pp.Values, uuidRe) {
+	if allUUID {
 		base.Kind = model.ConstraintRegex
 		base.Regex = `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
 		return base
 	}
 
 	// Pure integer (Coraza has @validateByteRange but @rx is more portable).
-	if allInteger(pp.Values) {
+	if allInt {
 		base.Kind = model.ConstraintInteger
-		base.Regex = fmt.Sprintf(`^\d{%d,%d}$`, minLen, maxLen)
+		base.Regex = `^\d` + quantifier(minLen, maxLen) + `$`
 		return base
 	}
 
 	// Generic: union of character classes seen, anchored, with length bounds.
-	var cls charClass
-	for _, v := range pp.Values {
-		cls |= classOf(v)
-	}
 	body := regexForClass(cls)
 	if body == "" {
 		body = `[\x20-\x7e]`
 	}
 	base.Kind = model.ConstraintRegex
-	base.Regex = fmt.Sprintf(`^%s{%d,%d}$`, body, minLen, maxLen)
+	base.Regex = `^` + body + quantifier(minLen, maxLen) + `$`
 	return base
+}
+
+// quantifier renders an RE2 repetition: `{n}` when the bounds coincide,
+// `{min,max}` otherwise.
+func quantifier(minLen, maxLen int) string {
+	if minLen == maxLen {
+		return fmt.Sprintf(`{%d}`, minLen)
+	}
+	return fmt.Sprintf(`{%d,%d}`, minLen, maxLen)
 }
 
 func distinct(vals []string) []string {
@@ -134,9 +156,9 @@ func lengthBounds(vals []string) (int, int) {
 	if len(vals) == 0 {
 		return 0, 0
 	}
-	minL, maxL := len(vals[0]), len(vals[0])
+	minL, maxL := utf8.RuneCountInString(vals[0]), utf8.RuneCountInString(vals[0])
 	for _, v := range vals[1:] {
-		l := len(v)
+		l := utf8.RuneCountInString(v)
 		if l < minL {
 			minL = l
 		}

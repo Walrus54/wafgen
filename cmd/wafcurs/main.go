@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -105,11 +106,21 @@ func run() error {
 		return fmt.Errorf("unknown -engine %q (want: lattice | rpni)", *engineName)
 	}
 
-	dst, err := os.Create(*out)
+	// Write to a sibling temp file and rename on success, so a mid-pipeline
+	// failure can't leave a truncated whitelist.conf in place of the previous
+	// good one.
+	tmp, err := os.CreateTemp(filepath.Dir(*out), ".wafcurs-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create %q: %w", *out, err)
+		return fmt.Errorf("create temp output: %w", err)
 	}
-	defer dst.Close()
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		tmp.Close()
+		if !committed {
+			os.Remove(tmpName)
+		}
+	}()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -174,9 +185,17 @@ func run() error {
 		p.AfterExport = runner.Validate
 	}
 
-	if err := p.Run(ctx, dst); err != nil {
+	if err := p.Run(ctx, tmp); err != nil {
 		return err
 	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("flush output: %w", err)
+	}
+	if err := os.Rename(tmpName, *out); err != nil {
+		return fmt.Errorf("finalise %q: %w", *out, err)
+	}
+	committed = true
+
 	if seqLearner != nil {
 		if err := seqLearner.WriteFile(*seqOut, *seqMinCount); err != nil {
 			return fmt.Errorf("write sequence graph: %w", err)
