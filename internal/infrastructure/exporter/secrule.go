@@ -231,14 +231,10 @@ func regexEnum(values []string) string {
 }
 
 func joinEnum(values []string) string {
-	// @within takes a single space-separated literal list. Spaces inside
-	// values would break the format, so we escape them via percent-encoding —
-	// Coraza applies the same transformation chain to inputs by default.
-	parts := make([]string, 0, len(values))
-	for _, v := range values {
-		parts = append(parts, strings.ReplaceAll(v, " ", "%20"))
-	}
-	return strings.Join(parts, " ")
+	// @within takes a single space-separated literal list. Any value containing
+	// whitespace (or other tokenisation-breaking chars) is routed to @rx by
+	// needsRegexEnum before we get here, so a plain join is safe.
+	return strings.Join(values, " ")
 }
 
 func escapeMsg(s string) string {
