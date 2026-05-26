@@ -28,7 +28,8 @@ const (
 	ClassEquals
 	ClassSpace
 	ClassPrintable // printable ASCII not covered by an atom above
-	ClassOther     // control chars, DEL, or non-ASCII runes
+	ClassControl   // C0/C1 control chars + DEL (0x00-0x1f, 0x7f)
+	ClassNonASCII  // any rune >= 0x80 (UTF-8 multibyte: accented, CJK, emoji, …)
 )
 
 // Classify maps a single rune to its disjoint category.
@@ -60,8 +61,15 @@ func Classify(r rune) CharClass {
 		return ClassSpace
 	case unicode.IsPrint(r) && r < 0x80:
 		return ClassPrintable
+	case r < 0x80:
+		// ASCII but not printable ⇒ a C0 control char or DEL.
+		return ClassControl
 	default:
-		return ClassOther
+		// Everything >= 0x80: non-ASCII runes (accented, CJK, emoji, …).
+		// Accepted by whitelist renders but never widened to "any byte" the
+		// way ClassControl is — this is what stops CRLF/NUL injection from
+		// hiding inside an i18n field's class.
+		return ClassNonASCII
 	}
 }
 

@@ -22,10 +22,35 @@ type Constraint struct {
 	Source    ParamSource
 }
 
+// ParamKey identifies a parameter by where it was lifted from and its name.
+type ParamKey struct {
+	Source ParamSource
+	Name   string
+}
+
+// SchemaRules is the structural (request-shape) layer of the whitelist,
+// orthogonal to the per-value Constraints. It models which parameters may
+// appear at all and which must stay scalar — catching parameter-set attacks
+// (mass assignment, HTTP parameter pollution, NoSQL-operator / prototype
+// injection) that no per-value regex can see because each individual value is
+// well-formed.
+//
+// Nil EndpointRules.Schema means the structural layer was not emitted (e.g. the
+// endpoint had too little traffic to trust a closed-world parameter set).
+type SchemaRules struct {
+	// KnownNames is the allowlisted set of parameter names per source, sorted.
+	// Any name outside its source's set is rejected.
+	KnownNames map[ParamSource][]string
+	// ScalarNames are parameters never seen more than once in a single request,
+	// so a repeat occurrence is treated as HPP.
+	ScalarNames []ParamKey
+}
+
 // EndpointRules is what the exporter writes out: one block per endpoint.
 type EndpointRules struct {
 	Key                 EndpointKey
 	Constraints         []Constraint
-	AllowedContentTypes []string // empty → no content-type guard emitted
-	MaxBodySize         uint64   // 0 → no body-size guard emitted
+	AllowedContentTypes []string     // empty → no content-type guard emitted
+	MaxBodySize         uint64       // 0 → no body-size guard emitted
+	Schema              *SchemaRules // nil → no structural guards emitted
 }
