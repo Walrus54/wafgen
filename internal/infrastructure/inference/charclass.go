@@ -21,7 +21,8 @@ const (
 	clsEquals     = model.ClassEquals
 	clsSpace      = model.ClassSpace
 	clsPrintable  = model.ClassPrintable
-	clsOther      = model.ClassOther
+	clsControl    = model.ClassControl
+	clsNonASCII   = model.ClassNonASCII
 )
 
 func classOf(s string) charClass { return model.ClassOf(s) }
@@ -64,11 +65,25 @@ func regexForClass(c charClass) string {
 		return `[a-fA-F0-9]`
 	}
 
-	// clsOther means we saw a control char, DEL, or a non-ASCII rune. Collapsing
-	// to `[\x20-\x7e]` here would REJECT the very value that set the bit (the
-	// model is a whitelist — it must accept all training data), so widen to
-	// "any character incl. newline" and rely on the length bound instead.
-	if c&clsOther != 0 {
+	// Wide buckets. The model is a whitelist, so the render must still ACCEPT
+	// the values that set these bits — but we keep them as tight as soundness
+	// allows instead of collapsing to "any byte".
+	//
+	//   - clsNonASCII alone ⇒ `[^\x00-\x7f]`: accepts every multibyte rune but
+	//     excludes ALL ASCII, so CRLF / NUL / '<' can never match here. This is
+	//     the common i18n-field case (Cyrillic / CJK / emoji names).
+	//   - clsControl present, or any wide bucket mixed with printable atoms:
+	//     no tight ASCII-excluding form unions cleanly, so fall back to the
+	//     bounded `[\s\S]` and rely on the length cap. This only triggers when
+	//     control bytes were actually in the training data (rare) or a field
+	//     genuinely mixes prose with non-ASCII.
+	if c&clsControl != 0 {
+		return `[\s\S]`
+	}
+	if c&clsNonASCII != 0 {
+		if c == clsNonASCII {
+			return `[^\x00-\x7f]`
+		}
 		return `[\s\S]`
 	}
 	// Printable ASCII punctuation we don't model as its own atom (':', '@',
