@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/walrus/wafcurs/internal/application/coverage"
@@ -20,7 +19,6 @@ import (
 	"github.com/walrus/wafcurs/internal/infrastructure/exporter"
 	"github.com/walrus/wafcurs/internal/infrastructure/httpparse"
 	"github.com/walrus/wafcurs/internal/infrastructure/inference"
-	"github.com/walrus/wafcurs/internal/infrastructure/inference/rpni"
 	"github.com/walrus/wafcurs/internal/infrastructure/pcap"
 	"github.com/walrus/wafcurs/internal/infrastructure/profiler"
 	"github.com/walrus/wafcurs/internal/logging"
@@ -31,22 +29,6 @@ func main() {
 		slog.Error("wafcurs failed", "err", err)
 		os.Exit(1)
 	}
-}
-
-func readLines(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			continue
-		}
-		out = append(out, line)
-	}
-	return out, nil
 }
 
 func run() error {
@@ -62,11 +44,8 @@ func run() error {
 		coverageFile  = flag.String("coverage-report", "coverage.txt", "coverage report path (used when -coverage-holdout > 0)")
 		reservoirSize = flag.Int("reservoir-size", model.DefaultReservoirSize, "Vitter-R sample cap per parameter")
 		maxDistinct   = flag.Int("max-distinct", model.DefaultMaxDistinct, "cap on tracked distinct values before enum disqualification")
-		engineName    = flag.String("engine", "lattice", "inference engine: lattice | rpni")
-		rpniK         = flag.Int("rpni-k", 2, "k-tails merge depth (only used when -engine=rpni)")
-		rpniMaxSample = flag.Int("rpni-max-samples", 256, "per-parameter sample cap fed to RPNI (protects O(n²))")
-		rpniAutoNeg   = flag.Int("rpni-auto-negatives", 0, "synthesise N negative samples per parameter; 0 keeps positive-only k-tails behaviour")
-		rpniNegFile   = flag.String("rpni-negatives-file", "", "file with one negative sample per line; appended to AttackCorpus when -rpni-auto-negatives > 0 or used alone otherwise")
+		schema        = flag.Bool("schema", true, "emit the structural layer: allowed-parameter-name set + HPP guards")
+		schemaMinHits = flag.Uint64("schema-min-hits", 20, "per-endpoint request count below which the closed-world parameter set is suppressed (too little traffic to trust)")
 		seqOut        = flag.String("sequence-graph", "", "write a session-aware endpoint transition graph (JSON) to this path; empty disables the stage")
 		seqMinCount   = flag.Uint64("sequence-min-count", 2, "drop edges seen fewer than this many times — noise floor for the sequence graph")
 		logLevel      = flag.String("log-level", "info", "slog level: debug | info | warn | error")
@@ -82,29 +61,10 @@ func run() error {
 		return fmt.Errorf("-in and -iface are mutually exclusive")
 	}
 
-	var engine port.InferenceEngine
-	switch *engineName {
-	case "lattice":
-		engine = inference.New()
-	case "rpni":
-		e := &rpni.Engine{K: *rpniK, MaxSamples: *rpniMaxSample, AutoNegatives: *rpniAutoNeg}
-		// AttackCorpus is added when EITHER auto-synthesis is on OR a
-		// user negatives file is supplied — pure positive-only k-tails is
-		// preserved when both knobs are zero.
-		if *rpniAutoNeg > 0 || *rpniNegFile != "" {
-			e.Negatives = append(e.Negatives, rpni.AttackCorpus...)
-		}
-		if *rpniNegFile != "" {
-			extra, err := readLines(*rpniNegFile)
-			if err != nil {
-				return fmt.Errorf("read negatives file: %w", err)
-			}
-			e.Negatives = append(e.Negatives, extra...)
-		}
-		engine = e
-	default:
-		return fmt.Errorf("unknown -engine %q (want: lattice | rpni)", *engineName)
-	}
+	infEngine := inference.New()
+	infEngine.EmitSchema = *schema
+	infEngine.SchemaMinHits = *schemaMinHits
+	var engine port.InferenceEngine = infEngine
 
 	// Write to a sibling temp file and rename on success, so a mid-pipeline
 	// failure can't leave a truncated whitelist.conf in place of the previous
