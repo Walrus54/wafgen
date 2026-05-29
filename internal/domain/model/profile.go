@@ -73,6 +73,12 @@ type ParameterProfile struct {
 	AllInteger bool
 	AllUUID    bool
 
+	// MaxOccurrences is the most times this parameter name appeared within a
+	// SINGLE request. 1 means it was always scalar; > 1 means it legitimately
+	// repeats (multi-valued select, tag list). The schema inferer emits an HPP
+	// guard (`&ARGS:x @gt 1`) only for names that stayed scalar throughout.
+	MaxOccurrences int
+
 	rng *rand.Rand
 }
 
@@ -118,10 +124,10 @@ func (p *EndpointProfile) Observe(req *ParsedRequest) {
 	if req.BodyLen > 0 && uint64(req.BodyLen) > p.MaxBodySize {
 		p.MaxBodySize = uint64(req.BodyLen)
 	}
-	seen := make(map[paramID]struct{}, len(req.Parameters))
+	counts := make(map[paramID]int, len(req.Parameters))
 	for _, param := range req.Parameters {
 		id := paramID{Source: param.Source, Name: param.Name}
-		seen[id] = struct{}{}
+		counts[id]++
 		pp, ok := p.Parameters[id]
 		if !ok {
 			pp = newParameterProfile(param.Name, param.Source)
@@ -129,9 +135,16 @@ func (p *EndpointProfile) Observe(req *ParsedRequest) {
 		}
 		pp.observe(param.Value, p.Sampler)
 	}
+	// Fold this request's per-name multiplicity into the running max, and mark
+	// any known parameter absent from this request as optional.
 	for id, pp := range p.Parameters {
-		if _, ok := seen[id]; !ok {
+		n, present := counts[id]
+		if !present {
 			pp.Optional = true
+			continue
+		}
+		if n > pp.MaxOccurrences {
+			pp.MaxOccurrences = n
 		}
 	}
 }
