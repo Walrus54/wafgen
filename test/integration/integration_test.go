@@ -144,8 +144,9 @@ func TestPipelineJSONContentType(t *testing.T) {
 	for _, want := range []string{
 		"POST /api/items",
 		`REQUEST_HEADERS:Content-Type "!@within application/json"`,
-		"ARGS:name",
-		"ARGS:qty",
+		"ctl:requestBodyProcessor=JSON",
+		"ARGS:json.name",
+		"ARGS:json.qty",
 	} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("expected %q in whitelist; got:\n%s", want, rules)

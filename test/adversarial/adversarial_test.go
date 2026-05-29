@@ -2,7 +2,7 @@
 // common WAF-bypass payloads. The protocol is:
 //
 //  1. Build EndpointProfiles from legitimate values for a small fixture API.
-//  2. Run both inference engines (lattice + rpni) over the profiles.
+//  2. Run the inference engine over the profiles.
 //  3. Compile the resulting rules via coverage.Compile.
 //  4. Inject canonical attack payloads (XSS / SQLi / path traversal /
 //     command injection / SSRF / template injection / log4shell) into
@@ -22,7 +22,6 @@ import (
 	"github.com/walrus/wafcurs/internal/domain/model"
 	"github.com/walrus/wafcurs/internal/domain/port"
 	"github.com/walrus/wafcurs/internal/infrastructure/inference"
-	"github.com/walrus/wafcurs/internal/infrastructure/inference/rpni"
 )
 
 // payloadCorpus is the canonical bypass list. Categories chosen for breadth,
@@ -152,25 +151,14 @@ func runEngine(t *testing.T, engine port.InferenceEngine) (rate float64, per map
 	return float64(rejected) / float64(total), per
 }
 
-func TestAdversarialLatticeBlocksAll(t *testing.T) {
+func TestAdversarialEngineBlocksAll(t *testing.T) {
 	rate, per := runEngine(t, inference.New())
-	t.Logf("lattice protection rate: %.1f%%", rate*100)
+	t.Logf("protection rate: %.1f%%", rate*100)
 	for cat, r := range per {
 		t.Logf("  %-10s %.1f%%", cat, r*100)
 	}
 	if rate < 1.0 {
-		t.Errorf("lattice engine let through %d/%d payloads", int((1-rate)*float64(sumPayloads())), sumPayloads())
-	}
-}
-
-func TestAdversarialRPNIBlocksAll(t *testing.T) {
-	rate, per := runEngine(t, rpni.New())
-	t.Logf("rpni protection rate: %.1f%%", rate*100)
-	for cat, r := range per {
-		t.Logf("  %-10s %.1f%%", cat, r*100)
-	}
-	if rate < 1.0 {
-		t.Errorf("rpni engine let through %d/%d payloads", int((1-rate)*float64(sumPayloads())), sumPayloads())
+		t.Errorf("engine let through %d/%d payloads", int((1-rate)*float64(sumPayloads())), sumPayloads())
 	}
 }
 
