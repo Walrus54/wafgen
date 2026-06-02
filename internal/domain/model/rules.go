@@ -20,6 +20,12 @@ type Constraint struct {
 	Optional  bool
 	ParamName string
 	Source    ParamSource
+
+	// Dist is the optional distributional layer (Layer C): a char-class Markov
+	// anomaly model attached only to permissive free-text fallbacks. It is
+	// enforced by the Go matcher (holdout coverage, adversarial eval), not the
+	// Coraza export, which has no operator for a per-request log-likelihood.
+	Dist *CharMarkov
 }
 
 // ParamKey identifies a parameter by where it was lifted from and its name.

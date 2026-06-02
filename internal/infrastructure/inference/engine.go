@@ -39,6 +39,16 @@ type Engine struct {
 	// the closed-world set is considered untrustworthy and suppressed.
 	EmitSchema    bool
 	SchemaMinHits uint64
+
+	// EmitDist attaches the distributional layer (Layer C): a char-class Markov
+	// anomaly model on permissive free-text fallbacks, enforced by the Go
+	// matcher (holdout/adversarial eval), not the Coraza export. DistMargin
+	// widens the model's threshold above the training maximum (the
+	// false-positive/recall knob); MinSamplesForDist is the sample-size floor
+	// below which a distribution can't be trusted. Off by default.
+	EmitDist          bool
+	DistMargin        float64
+	MinSamplesForDist int
 }
 
 func New() *Engine {
@@ -47,7 +57,14 @@ func New() *Engine {
 	// alphabet-homogeneous field (hex ids, mixed alnum tokens) where the
 	// class-union fallback is both tighter (it narrows [a-f0-9]) and cleaner
 	// than a sprawling shape alternation — so we hand those to the fallback.
-	return &Engine{MaxEnumCardinality: 8, MaxShapes: 4, EmitSchema: true, SchemaMinHits: 20}
+	return &Engine{
+		MaxEnumCardinality: 8,
+		MaxShapes:          4,
+		EmitSchema:         true,
+		SchemaMinHits:      20,
+		DistMargin:         0.5,
+		MinSamplesForDist:  30,
+	}
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -153,6 +170,15 @@ func (e *Engine) constraintFor(pp *model.ParameterProfile) model.Constraint {
 	}
 	base.Kind = model.ConstraintRegex
 	base.Regex = `^` + body + quantifier(minLen, maxLen) + `$`
+
+	// Layer C: this fallback is the permissive case — a free-text field whose
+	// regex admits any in-class byte string of the right length, so it leaks
+	// structurally-different payloads. Attach a distributional model when the
+	// sample is complete (no eviction, same soundness rule as the template) and
+	// large enough to trust. It is enforced by the Go matcher, never exported.
+	if e.EmitDist && sampleComplete(pp) && len(pp.Values) >= e.MinSamplesForDist {
+		base.Dist = model.NewCharMarkov(pp.Values, e.DistMargin)
+	}
 	return base
 }
 
