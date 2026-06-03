@@ -46,6 +46,8 @@ func run() error {
 		maxDistinct   = flag.Int("max-distinct", model.DefaultMaxDistinct, "cap on tracked distinct values before enum disqualification")
 		schema        = flag.Bool("schema", true, "emit the structural layer: allowed-parameter-name set + HPP guards")
 		schemaMinHits = flag.Uint64("schema-min-hits", 20, "per-endpoint request count below which the closed-world parameter set is suppressed (too little traffic to trust)")
+		dist          = flag.Bool("dist", false, "attach a distributional anomaly model (char-class Markov) to permissive free-text fallbacks; enforced by the coverage matcher, not the Coraza export")
+		distMargin    = flag.Float64("dist-margin", 0.5, "distributional threshold margin above the training-max score (higher = fewer false positives, lower recall)")
 		seqOut        = flag.String("sequence-graph", "", "write a session-aware endpoint transition graph (JSON) to this path; empty disables the stage")
 		seqMinCount   = flag.Uint64("sequence-min-count", 2, "drop edges seen fewer than this many times — noise floor for the sequence graph")
 		logLevel      = flag.String("log-level", "info", "slog level: debug | info | warn | error")
@@ -64,6 +66,8 @@ func run() error {
 	infEngine := inference.New()
 	infEngine.EmitSchema = *schema
 	infEngine.SchemaMinHits = *schemaMinHits
+	infEngine.EmitDist = *dist
+	infEngine.DistMargin = *distMargin
 	var engine port.InferenceEngine = infEngine
 
 	// Write to a sibling temp file and rename on success, so a mid-pipeline

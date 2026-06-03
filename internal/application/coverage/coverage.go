@@ -212,6 +212,10 @@ type paramMatcher struct {
 	kind  model.ConstraintKind
 	regex *regexp.Regexp
 	enum  map[string]struct{}
+	// dist is the optional Layer-C distributional model for a permissive
+	// free-text field; non-nil only when inference attached one. Checked after
+	// the regex passes, so it catches in-class payloads the regex leaks.
+	dist *model.CharMarkov
 }
 
 type matcherSet struct {
@@ -316,6 +320,7 @@ func compile(r *model.EndpointRules) (*compiledMatcher, error) {
 				pm.regex = re
 			}
 		}
+		pm.dist = c.Dist
 		m.params[k] = pm
 		if !c.Optional {
 			m.required[k] = struct{}{}
@@ -390,6 +395,9 @@ func (m *compiledMatcher) check(req *model.ParsedRequest) string {
 			if pm.regex != nil && !pm.regex.MatchString(p.Value) {
 				return fmt.Sprintf("regex miss on %s:%s", p.Source, p.Name)
 			}
+		}
+		if pm.dist != nil && pm.dist.Anomalous(p.Value) {
+			return fmt.Sprintf("distribution anomaly on %s:%s", p.Source, p.Name)
 		}
 	}
 	for k := range m.required {
