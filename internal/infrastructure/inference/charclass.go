@@ -1,6 +1,10 @@
 package inference
 
-import "github.com/walrus/wafcurs/internal/domain/model"
+import (
+	"strings"
+
+	"github.com/walrus/wafcurs/internal/domain/model"
+)
 
 // The character classification itself lives in the domain (model.CharClass);
 // these aliases keep regexForClass — the regex-rendering policy — readable
@@ -23,7 +27,32 @@ const (
 	clsPrintable  = model.ClassPrintable
 	clsControl    = model.ClassControl
 	clsNonASCII   = model.ClassNonASCII
+	clsInjPunct   = model.ClassInjPunct
 )
+
+// safePunctRunes are the benign printable-ASCII punctuation marks folded into
+// ClassPrintable (none carry injection meaning across the defended attack
+// classes). injPunctRunes are the metacharacters split out into ClassInjPunct.
+// Rendering only the buckets a field actually used is what stops a value that
+// merely contained ':' or ',' from also admitting '<' or "'".
+var (
+	safePunctRunes = []rune{'!', '#', ',', ':', '?', '@', '^', '~'}
+	injPunctRunes  = []rune{'"', '$', '%', '&', '\'', '(', ')', '*', ';', '<', '>', '[', '\\', ']', '`', '{', '|', '}'}
+)
+
+// bracketEscape renders runes for safe inclusion inside a `[...]` class body,
+// backslash-escaping the four characters that are special there.
+func bracketEscape(rs []rune) string {
+	var b strings.Builder
+	for _, r := range rs {
+		switch r {
+		case '\\', ']', '^', '-':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
 
 func classOf(s string) charClass { return model.ClassOf(s) }
 
@@ -86,12 +115,6 @@ func regexForClass(c charClass) string {
 		}
 		return `[\s\S]`
 	}
-	// Printable ASCII punctuation we don't model as its own atom (':', '@',
-	// ',', '%', …) collapses to the printable range — sound, just looser.
-	if c&clsPrintable != 0 {
-		return `[\x20-\x7e]`
-	}
-
 	// Generic bracket: widen lower / upper letter ranges based on whether
 	// hex-only or full a-z / A-Z was observed.
 	var set string
@@ -134,6 +157,18 @@ func regexForClass(c charClass) string {
 	}
 	if c&clsSpace != 0 {
 		set += " "
+	}
+	// Punctuation: render only the bucket(s) the field actually used. A value
+	// that contained benign punctuation (',' ':' '@' …) gets ClassPrintable but
+	// NOT ClassInjPunct, so its regex never admits '<' '\'' ';' '(' — the
+	// metacharacters that carry XSS / SQLi / command-injection. Injection
+	// punctuation is rendered only when it was genuinely observed (a true
+	// free-text field), where the distributional layer is the intended defence.
+	if c&clsPrintable != 0 {
+		set += bracketEscape(safePunctRunes)
+	}
+	if c&clsInjPunct != 0 {
+		set += bracketEscape(injPunctRunes)
 	}
 	if set == "" {
 		return `[\x20-\x7e]`

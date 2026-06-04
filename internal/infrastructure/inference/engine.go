@@ -49,6 +49,27 @@ type Engine struct {
 	EmitDist          bool
 	DistMargin        float64
 	MinSamplesForDist int
+	DistOrder         int // Markov order for Layer C (0/1 = order-1, the default)
+
+	// EmitSkeleton enables the structural-fingerprint layer (skeleton.go): on a
+	// permissive free-text fallback whose values carried injection punctuation,
+	// it replaces the class-union with the closed-world set of structural
+	// skeletons observed in legit traffic — strictly tighter, sound, and
+	// exported verbatim as @rx. MaxFingerprints caps the distinct-skeleton count
+	// above which the closed-world set is judged too varied to generalise (it
+	// would reject held-out legit values), and the layer abstains. Like the
+	// template and distributional layers it only engages when the reservoir
+	// sample is complete and holds at least SkeletonMinSamples values.
+	EmitSkeleton       bool
+	MaxFingerprints    int
+	SkeletonMinSamples int
+
+	// EmitDistRegex attaches the EXPORTABLE distillation of Layer C: a deny-on-
+	// match regex over character-class bigrams never seen in legit traffic
+	// (distill.go). Unlike the Markov Dist model it ships in the Coraza .conf, so
+	// a portable whitelist gets free-text distributional defence. Gated like Dist
+	// (complete sample, ≥ MinSamplesForDist values). On by default.
+	EmitDistRegex bool
 }
 
 func New() *Engine {
@@ -64,6 +85,11 @@ func New() *Engine {
 		SchemaMinHits:      20,
 		DistMargin:         0.5,
 		MinSamplesForDist:  30,
+		DistOrder:          3, // sample-gated down per effectiveDistOrder
+		EmitSkeleton:       true,
+		MaxFingerprints:    16,
+		SkeletonMinSamples: 30,
+		EmitDistRegex:      true,
 	}
 }
 
@@ -139,37 +165,66 @@ func (e *Engine) constraintFor(pp *model.ParameterProfile) model.Constraint {
 		return base
 	}
 
-	// Typed-token template over the sampled values. Preserves internal
-	// structure (prefixes, separators, fixed-width segments) that the
-	// class-union fallback would flatten away.
+	// Typed-token template. Preserves internal structure (prefixes, separators,
+	// fixed-width segments) that the class-union fallback would flatten away.
 	//
-	// The template derives per-segment {min,max} length bounds from pp.Values,
-	// the reservoir sample — unlike every other branch, which reads stream-wide
-	// online folds. That is only stream-sound when the sample is the whole
-	// population: once the reservoir has evicted (Seen exceeds the retained
-	// count), a held-out value may carry a run length outside the sampled range,
-	// and a template built from the tighter sample bounds would reject it at
-	// runtime — a false positive on legitimate traffic. So when the sample is
-	// incomplete we decline the tight template and fall through to the
-	// class-union constraint, whose bounds come from the (eviction-independent)
-	// online MinLen/MaxLen folds.
-	if sampleComplete(pp) {
-		if rx, ok := templateRegex(pp.Values, e.MaxShapes); ok {
-			base.Kind = model.ConstraintRegex
-			base.Regex = rx
-			return base
+	// The shape groups and their per-segment {min,max} bounds are folded online
+	// over the full stream (ParameterProfile.Shapes), so — unlike the old
+	// reservoir-sample template — the bounds stay sound under eviction: a
+	// high-traffic structured field keeps its tight template instead of decaying
+	// to the class-union once the sample is no longer the whole population.
+	// Seen==0 marks a unit-test fixture that set Values directly, so fold those.
+	if rx, ok := e.inferTemplate(pp); ok {
+		base.Kind = model.ConstraintRegex
+		base.Regex = rx
+		return base
+	}
+
+	// Structural-fingerprint layer: on the permissive free-text case — a field
+	// whose legit values actually used injection punctuation, so a class-union
+	// would admit `' " ( ) ; < >` anywhere — replace the union with the
+	// closed-world set of structural skeletons observed in training. It pins
+	// where metacharacters may appear instead of allowing them free, is strictly
+	// tighter, and exports as @rx like any regex. The skeleton set is folded
+	// online (ParameterProfile.Skeletons), so — like the template — it stays
+	// active under reservoir eviction; abstains when too varied to generalise.
+	var rx string
+	if e.EmitSkeleton && cls&clsInjPunct != 0 {
+		if benign := regexForClass(cls &^ clsInjPunct); benign != "" {
+			if sk, ok := e.inferSkeleton(pp, benign, maxLen); ok {
+				rx = sk
+			}
 		}
 	}
 
 	// Fallback: union of character classes observed, anchored, length-bounded.
 	// Always finite — the length bound caps even the widest class — so the
 	// engine never emits an unbounded permissive whitelist.
-	body := regexForClass(cls)
-	if body == "" {
-		body = `[\x20-\x7e]`
+	if rx == "" {
+		body := regexForClass(cls)
+		if body == "" {
+			body = `[\x20-\x7e]`
+		}
+		rx = `^` + body + quantifier(minLen, maxLen) + `$`
 	}
 	base.Kind = model.ConstraintRegex
-	base.Regex = `^` + body + quantifier(minLen, maxLen) + `$`
+	base.Regex = rx
+
+	// Exportable Layer C: distil the legit class-bigram structure into a
+	// deny-on-match regex that ships in the Coraza .conf (engine.go's Dist model
+	// below is Go-matcher-only). Built from the online-folded BigramSeen table,
+	// so — unlike the reservoir-bound Dist/template/skeleton — it stays active on
+	// high-traffic endpoints where the sample evicted. Seen==0 marks a unit-test
+	// fixture that set Values directly, so fold from the slice there.
+	if e.EmitDistRegex {
+		if pp.Seen > 0 {
+			if pp.Seen >= uint64(e.MinSamplesForDist) {
+				base.DistRegex = distillBigramDenyFromSeen(pp.BigramSeen)
+			}
+		} else if len(pp.Values) >= e.MinSamplesForDist {
+			base.DistRegex = distillBigramDeny(pp.Values)
+		}
+	}
 
 	// Layer C: this fallback is the permissive case — a free-text field whose
 	// regex admits any in-class byte string of the right length, so it leaks
@@ -177,9 +232,68 @@ func (e *Engine) constraintFor(pp *model.ParameterProfile) model.Constraint {
 	// sample is complete (no eviction, same soundness rule as the template) and
 	// large enough to trust. It is enforced by the Go matcher, never exported.
 	if e.EmitDist && sampleComplete(pp) && len(pp.Values) >= e.MinSamplesForDist {
-		base.Dist = model.NewCharMarkov(pp.Values, e.DistMargin)
+		ord := effectiveDistOrder(len(pp.Values), e.DistOrder)
+		base.Dist = model.NewCharMarkovOrder(pp.Values, e.DistMargin, ord)
 	}
 	return base
+}
+
+// inferTemplate renders the token-template constraint, preferring the online-
+// folded shape groups (ParameterProfile.Shapes, eviction-independent) when the
+// profile was driven by Observe (Seen > 0). For Seen==0 unit-test fixtures that
+// populated Values directly it folds those instead. Returns ok == false when
+// the shapes overflowed, were too few, or too many to template.
+func (e *Engine) inferTemplate(pp *model.ParameterProfile) (string, bool) {
+	if pp.Seen > 0 {
+		if pp.ShapeOverflow {
+			return "", false
+		}
+		return templateFromGroups(pp.ShapeOrder, pp.Shapes, e.MaxShapes)
+	}
+	return templateRegex(pp.Values, e.MaxShapes)
+}
+
+// inferSkeleton renders the structural-fingerprint constraint, preferring the
+// online-folded skeleton set (ParameterProfile.Skeletons, eviction-independent)
+// when the profile was driven by Observe (Seen > 0); for Seen==0 fixtures it
+// folds Values. Returns ok == false when the set overflowed, held too few
+// samples, or spans too many skeletons to form a closed-world whitelist.
+func (e *Engine) inferSkeleton(pp *model.ParameterProfile, benign string, maxRun int) (string, bool) {
+	if pp.Seen > 0 {
+		if pp.SkeletonOverflow || pp.Seen < uint64(e.SkeletonMinSamples) {
+			return "", false
+		}
+		return skeletonFromSet(pp.SkeletonOrder, pp.Skeletons, benign, e.MaxFingerprints, maxRun)
+	}
+	if len(pp.Values) < e.SkeletonMinSamples {
+		return "", false
+	}
+	return skeletonRegex(pp.Values, benign, e.MaxFingerprints, maxRun)
+}
+
+// effectiveDistOrder caps the configured Markov order by what the sample can
+// actually populate. A higher order conditions on more preceding classes — far
+// more contexts ((K+1)^order) — so on a small sample most contexts stay unseen,
+// the threshold (training max) overfits, and held-out values trip novel
+// contexts as false positives. The field-level harness shows order-3 costing
+// ~2.7% FP at ~200 samples but only ~0.2% at ~4000, so we step the order up with
+// the sample size: never richer grammar than the data justifies. target ≤ 1
+// (or unset) pins order 1, preserving the original behaviour.
+func effectiveDistOrder(n, target int) int {
+	if target < 1 {
+		target = 1
+	}
+	ord := 1
+	if n >= 256 {
+		ord = 2
+	}
+	if n >= 1024 {
+		ord = 3
+	}
+	if ord > target {
+		ord = target
+	}
+	return ord
 }
 
 // stats resolves the aggregates the constraint synthesiser needs, preferring
