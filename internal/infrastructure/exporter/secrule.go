@@ -262,7 +262,7 @@ func (s *SecRule) emitConstraint(w *bufio.Writer, c model.Constraint, key model.
 		// Empty-only enums also fall through to @rx ^$ for the same reason.
 		if needsRegexEnum(c.Enum) {
 			fmt.Fprintf(w, "SecRule %s \"!@rx %s\" \"id:%d,phase:%d,deny,log,msg:'%s',severity:%s\"\n",
-				target, regexEnum(c.Enum), id, s.Phase, msg, s.Severity)
+				target, secEscapeRegex(regexEnum(c.Enum)), id, s.Phase, msg, s.Severity)
 			return id + 1
 		}
 		fmt.Fprintf(w, "SecRule %s \"!@within %s\" \"id:%d,phase:%d,deny,log,msg:'%s',severity:%s\"\n",
@@ -274,8 +274,18 @@ func (s *SecRule) emitConstraint(w *bufio.Writer, c model.Constraint, key model.
 			return id
 		}
 		fmt.Fprintf(w, "SecRule %s \"!@rx %s\" \"id:%d,phase:%d,deny,log,msg:'%s',severity:%s\"\n",
-			target, c.Regex, id, s.Phase, msg, s.Severity)
-		return id + 1
+			target, secEscapeRegex(c.Regex), id, s.Phase, msg, s.Severity)
+		id++
+		// Exportable Layer C: deny values carrying a character-class bigram never
+		// seen in legit traffic — the distributional defence the Markov model
+		// cannot express in Coraza. Deny-on-match (no `!`): the positive `!@rx`
+		// above bounds the alphabet, this rejects unseen transitions within it.
+		if c.DistRegex != "" {
+			fmt.Fprintf(w, "SecRule %s \"@rx %s\" \"id:%d,phase:%d,deny,log,msg:'%s (anomalous class transition)',severity:%s\"\n",
+				target, secEscapeRegex(c.DistRegex), id, s.Phase, msg, s.Severity)
+			id++
+		}
+		return id
 
 	case model.ConstraintLength:
 		if c.MaxLen > 0 {
@@ -396,4 +406,14 @@ func escapeMsg(s string) string {
 	// SecRule directive bodies are single-quoted, so single quotes inside the
 	// message break parsing. Strip them — they have no semantic value here.
 	return strings.ReplaceAll(s, "'", "")
+}
+
+// secEscapeRegex makes a regex safe to embed in a double-quoted SecRule operator
+// argument. The injection-punctuation character class legitimately contains a
+// double quote ("), which would otherwise close the quoted argument and corrupt
+// the rule; seclang accepts \" for a literal quote. Backslashes are left as-is —
+// Coraza passes regex escapes like \d, \., \[ through to RE2 unchanged, so
+// re-escaping them would break the pattern.
+func secEscapeRegex(s string) string {
+	return strings.ReplaceAll(s, `"`, `\"`)
 }
