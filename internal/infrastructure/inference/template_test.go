@@ -156,22 +156,21 @@ func TestNonASCIIFieldRejectsInjection(t *testing.T) {
 	}
 }
 
-// TestEvictionDeclinesSampleTightTemplate is the regression guard for the
-// stream-soundness bug: the template stage derives its per-segment length bounds
-// from the reservoir sample, so once eviction drops values the sample bounds can
-// be tighter than the true population and a template built from them would reject
-// legitimate held-out values. With a reservoir far smaller than the stream the
-// engine must decline the tight template and emit the class-union fallback, whose
-// bounds come from the eviction-independent online MinLen/MaxLen folds and so
-// accept every value ever seen.
-func TestEvictionDeclinesSampleTightTemplate(t *testing.T) {
+// TestEvictionKeepsTemplateSoundViaOnlineBounds guards the online-bounds fix:
+// the template's per-segment {min,max} are folded over the FULL stream
+// (ParameterProfile.Shapes), not the reservoir sample, so eviction no longer
+// forces the engine to abandon the tight template for the class-union. With a
+// reservoir far smaller than the stream the engine must STILL emit the template,
+// and its bounds must cover every value ever seen — the digit run spans 1..6
+// across the stream, so the rendered quantifier is {1,6} regardless of which
+// three values the reservoir happened to retain.
+func TestEvictionKeepsTemplateSoundViaOnlineBounds(t *testing.T) {
 	prof := model.NewEndpointProfileWithSampler(
 		model.EndpointKey{Method: "GET", Endpoint: "/x"},
 		model.SamplerConfig{ReservoirSize: 3, MaxDistinct: 4},
 	)
 	// One shape, id-<digits>, with digit runs from 1 to 6 chars. Any 3-value
-	// sample necessarily misses some lengths, so a sample-tight template would
-	// reject the unsampled extremes.
+	// sample necessarily misses some lengths; the online fold must not.
 	vals := []string{
 		"id-1", "id-22", "id-333", "id-4444", "id-55555", "id-666666",
 		"id-7", "id-88", "id-999", "id-1010", "id-20202", "id-303030",
@@ -187,13 +186,17 @@ func TestEvictionDeclinesSampleTightTemplate(t *testing.T) {
 		t.Fatalf("Infer: %v", err)
 	}
 	c := rules.Constraints[0]
-	// Class-union fallback over the full online length range (4="id-1" ..
-	// 9="id-303030"), not a sample-derived template.
-	if want := `^[a-z0-9\-]{4,9}$`; c.Regex != want {
-		t.Fatalf("regex = %q, want fallback %q (template must be declined under eviction)", c.Regex, want)
+	// A tight template with full-stream bounds, NOT the looser class-union — and
+	// not a sample-tight one that would reject the unsampled length extremes.
+	if want := `^[a-z]{2}-\d{1,6}$`; c.Regex != want {
+		t.Fatalf("regex = %q, want online-bounded template %q", c.Regex, want)
 	}
-	// The core property: zero false positives on the full observed population.
+	// Zero false positives on the full observed population, including values the
+	// 3-slot reservoir necessarily evicted.
 	mustMatchAll(t, c.Regex, vals)
+	if !RejectsAll(c.Regex) {
+		t.Errorf("template %q accepts an attack payload", c.Regex)
+	}
 }
 
 func TestSoundnessAgainstCorpus(t *testing.T) {

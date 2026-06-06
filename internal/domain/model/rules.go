@@ -26,6 +26,17 @@ type Constraint struct {
 	// enforced by the Go matcher (holdout coverage, adversarial eval), not the
 	// Coraza export, which has no operator for a per-request log-likelihood.
 	Dist *CharMarkov
+
+	// DistRegex is the EXPORTABLE distillation of the distributional layer: an
+	// unanchored regex that matches a value iff it contains an adjacent
+	// character-class pair (bigram) never observed in legitimate training. The
+	// exporter emits it as a deny-on-match `@rx` rule alongside the positive
+	// `!@rx`, so a portable Coraza .conf gets free-text distributional defence
+	// the per-request-log-likelihood Dist model cannot express. Empty when the
+	// field had no learnable bigram structure. It is a closed-world order-1
+	// approximation of Dist; Dist itself (higher order) remains the Go-matcher
+	// ceiling.
+	DistRegex string
 }
 
 // ParamKey identifies a parameter by where it was lifted from and its name.

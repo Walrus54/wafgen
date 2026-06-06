@@ -8,7 +8,7 @@ import (
 // TestNumCharClassesInSync fails loudly if a CharClass atom is added or removed
 // without updating NumCharClasses — the Markov table sizing depends on it.
 func TestNumCharClassesInSync(t *testing.T) {
-	if got := bits.Len16(uint16(ClassNonASCII)); got != NumCharClasses {
+	if got := bits.Len16(uint16(ClassInjPunct)); got != NumCharClasses {
 		t.Fatalf("NumCharClasses = %d, but highest atom implies %d; update the const", NumCharClasses, got)
 	}
 }

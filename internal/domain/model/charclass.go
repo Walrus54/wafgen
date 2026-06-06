@@ -27,10 +27,22 @@ const (
 	ClassPlus
 	ClassEquals
 	ClassSpace
-	ClassPrintable // printable ASCII not covered by an atom above
+	ClassPrintable // benign printable ASCII punctuation not covered by an atom above (e.g. : @ , ! # ? ^ ~)
 	ClassControl   // C0/C1 control chars + DEL (0x00-0x1f, 0x7f)
 	ClassNonASCII  // any rune >= 0x80 (UTF-8 multibyte: accented, CJK, emoji, …)
+	ClassInjPunct  // injection-relevant printable punctuation: " $ % & ' ( ) * ; < > [ \ ] ` { | }
 )
+
+// injPunct is the set of printable-ASCII punctuation that carries injection
+// meaning across the attack classes wafcurs defends (XSS, SQLi, command, template,
+// LDAP/NoSQL, traversal). Splitting these out of the catch-all ClassPrintable
+// bucket lets the regex renderer admit benign punctuation a field actually used
+// without simultaneously opening the metacharacters it never did.
+var injPunct = map[rune]struct{}{
+	'"': {}, '$': {}, '%': {}, '&': {}, '\'': {}, '(': {}, ')': {}, '*': {},
+	';': {}, '<': {}, '>': {}, '[': {}, '\\': {}, ']': {}, '`': {}, '{': {},
+	'|': {}, '}': {},
+}
 
 // Classify maps a single rune to its disjoint category.
 func Classify(r rune) CharClass {
@@ -59,6 +71,8 @@ func Classify(r rune) CharClass {
 		return ClassEquals
 	case r == ' ':
 		return ClassSpace
+	case r < 0x80 && isInjPunct(r):
+		return ClassInjPunct
 	case unicode.IsPrint(r) && r < 0x80:
 		return ClassPrintable
 	case r < 0x80:
@@ -71,6 +85,11 @@ func Classify(r rune) CharClass {
 		// hiding inside an i18n field's class.
 		return ClassNonASCII
 	}
+}
+
+func isInjPunct(r rune) bool {
+	_, ok := injPunct[r]
+	return ok
 }
 
 // ClassOf returns the union of categories every rune of s belongs to.

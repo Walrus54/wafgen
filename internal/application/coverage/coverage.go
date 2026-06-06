@@ -216,6 +216,10 @@ type paramMatcher struct {
 	// free-text field; non-nil only when inference attached one. Checked after
 	// the regex passes, so it catches in-class payloads the regex leaks.
 	dist *model.CharMarkov
+	// distRegex is the EXPORTABLE distillation of dist: a deny-on-match regex
+	// over unseen class bigrams. It mirrors what the Coraza .conf enforces, so
+	// the coverage matcher's verdict matches the shipped whitelist's.
+	distRegex *regexp.Regexp
 }
 
 type matcherSet struct {
@@ -321,6 +325,13 @@ func compile(r *model.EndpointRules) (*compiledMatcher, error) {
 			}
 		}
 		pm.dist = c.Dist
+		if c.DistRegex != "" {
+			re, err := regexp.Compile(c.DistRegex)
+			if err != nil {
+				return nil, fmt.Errorf("compile dist-regex %q for %s: %w", c.DistRegex, c.ParamName, err)
+			}
+			pm.distRegex = re
+		}
 		m.params[k] = pm
 		if !c.Optional {
 			m.required[k] = struct{}{}
@@ -395,6 +406,9 @@ func (m *compiledMatcher) check(req *model.ParsedRequest) string {
 			if pm.regex != nil && !pm.regex.MatchString(p.Value) {
 				return fmt.Sprintf("regex miss on %s:%s", p.Source, p.Name)
 			}
+		}
+		if pm.distRegex != nil && pm.distRegex.MatchString(p.Value) {
+			return fmt.Sprintf("class-bigram anomaly on %s:%s", p.Source, p.Name)
 		}
 		if pm.dist != nil && pm.dist.Anomalous(p.Value) {
 			return fmt.Sprintf("distribution anomaly on %s:%s", p.Source, p.Name)
