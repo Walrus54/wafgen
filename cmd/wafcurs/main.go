@@ -127,6 +127,28 @@ func run() error {
 		p.OnParsedRequests = seqLearner.SplitChannel
 	}
 
+	// Tap the rule stream to measure the corpus-leak rate: the fraction of
+	// value constraints whose regex/enum still admits a canonical attack
+	// payload. This is the value-level detection proxy the product otherwise
+	// has no runtime number for; it does not alter the emitted whitelist.
+	var collected []*model.EndpointRules
+	leakTap := func(ctx context.Context, in <-chan *model.EndpointRules) <-chan *model.EndpointRules {
+		out := make(chan *model.EndpointRules)
+		go func() {
+			defer close(out)
+			for r := range in {
+				collected = append(collected, r)
+				select {
+				case out <- r:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return out
+	}
+	p.OnRules = leakTap
+
 	if *holdout > 0 {
 		reportFile, err := os.Create(*coverageFile)
 		if err != nil {
@@ -145,7 +167,10 @@ func run() error {
 		} else {
 			p.OnParsedRequests = runner.SplitChannel
 		}
-		p.OnRules = runner.CollectRules
+		// Chain: rules → leakTap → coverage collector → exporter.
+		p.OnRules = func(ctx context.Context, in <-chan *model.EndpointRules) <-chan *model.EndpointRules {
+			return runner.CollectRules(ctx, leakTap(ctx, in))
+		}
 		p.AfterExport = runner.Validate
 	}
 
@@ -159,6 +184,14 @@ func run() error {
 		return fmt.Errorf("finalise %q: %w", *out, err)
 	}
 	committed = true
+
+	if rep := inference.MeasureLeak(collected); rep.Checkable > 0 {
+		slog.Info("corpus leak rate",
+			"leaking_constraints", rep.Leaks,
+			"checkable_constraints", rep.Checkable,
+			"rate", fmt.Sprintf("%.1f%%", rep.Rate()*100),
+			"leaks_with_dist", rep.LeaksWithDist)
+	}
 
 	if seqLearner != nil {
 		if err := seqLearner.WriteFile(*seqOut, *seqMinCount); err != nil {
