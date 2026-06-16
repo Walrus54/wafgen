@@ -1,0 +1,28 @@
+digraph lattice {
+  rankdir=BT;
+  bgcolor="white";
+  node [shape=box, style="rounded,filled", fillcolor="#eef3fb",
+        fontname="DejaVu Sans", fontsize=12, color="#3b6ea5", penwidth=1.4];
+  edge [dir=none, color="#888", penwidth=1.1];
+
+  d09   [label="[0-9]"];
+  hex   [label="[0-9a-f]"];
+  az09  [label="[a-z0-9]"];
+  AZ09  [label="[A-Z0-9]"];
+  alnum [label="[a-zA-Z0-9]"];
+  key   [label="[a-zA-Z0-9_-]"];
+  punct [label="[ . / + = … ]"];
+  top   [label="печатный ASCII  (⊤, fallback)", fillcolor="#fdf3e0", color="#c08a2e"];
+
+  d09  -> hex;
+  hex  -> az09;
+  d09  -> AZ09;
+  az09 -> alnum;
+  AZ09 -> alnum;
+  alnum -> key;
+  key  -> top;
+  punct -> top;
+
+  { rank=min; d09; }
+  { rank=max; top; }
+}
