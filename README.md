@@ -59,28 +59,38 @@ Templater группирует профили по `(Method, SegmentCount)`, ж�
 сегмент с максимальной cardinality, мёрджит профили под единый шаблон.
 Отключается `--no-template`, агрессивность тюнится `--template-min`.
 
-### Inference engines
+### Inference engine
 
-Два детерминированных движка, выбираются `-engine=lattice|rpni`.
-
-**Lattice (default).** Acceptance ladder:
+Один детерминированный движок синтезирует на каждый параметр самое строгое
+ограничение, которое можно обосновать из данных. Acceptance ladder:
 
 1. **Enum** — ≤8 distinct значений → `@within asc desc admin`
-2. **UUID** — канонический UUID → strict UUID regex
+2. **UUID** — канонический 8-4-4-4-12 UUID → strict UUID regex
 3. **Integer** — только цифры → `^\d{minLen,maxLen}$`
-4. **Generic char-class** — объединение наблюдённых категорий
-   (`[a-f0-9]`, `[a-zA-Z0-9_-]`, …), anchored, с length bounds
+4. **Typed-token template** — каждое значение разбивается на максимальные
+   runs одной категории (digit / lower / upper / control / non-ASCII) плюс
+   пунктуационные литералы; значения группируются по форме (shape) и
+   рендерятся в per-segment regex с length bounds (`^[A-Z]{2}\d{4}$`).
+   Сохраняет позиционную структуру, которую union-of-char-classes теряет
+5. **Class-union fallback** — гетерогенные значения сводятся к объединению
+   наблюдённых категорий (`[a-f0-9]`, `[a-zA-Z0-9_-]`, …), anchored, с
+   length bounds; всегда конечный, никогда не permissive `.*`
 
-**RPNI (опционально, `-engine=rpni`).** Per-parameter PTA → k-tails
-state-merging → Brzozowski state elimination → anchored regex. Точнее
-ловит цикличную структуру (повторяющиеся подстроки, числовые ladder'ы)
-ценой более раздутого regex для гетерогенных значений и квадратичной
-сложности обучения. Параметры: `-rpni-k` (глубина k-tails, default 2),
-`-rpni-max-samples` (cap семплов на параметр, default 256). Сравнение
-FP-rate с lattice — в `BENCHMARKS.md`.
+Поверх per-value ограничений — два опциональных слоя:
 
-Вывод обоих движков отсортирован по `(Source, Name)`, одинаковые входы
-дают побайтово одинаковый whitelist между запусками.
+- **Структурный слой** (`-schema`, по умолчанию вкл.): closed-world
+  allowlist имён параметров на эндпоинт + HPP-guard'ы (`&ARGS:x @gt 1`).
+  Ловит mass-assignment / parameter pollution / NoSQL-operator injection,
+  которые per-value regex не видит (каждое значение по отдельности валидно).
+- **Распределительный слой** (`-dist`, по умолчанию выкл.): char-class
+  Markov-модель аномалий для free-text полей, где regex вырождается в
+  permissive. Enforce'ится Go-матчером (coverage / adversarial eval), не
+  экспортируется в Coraza (нет оператора для per-request log-likelihood).
+
+Вывод отсортирован по `(Source, Name)`, одинаковые входы дают побайтово
+одинаковый whitelist между запусками. При вытеснении из reservoir'а движок
+отказывается от sample-зависимого шаблона в пользу stream-sound fallback,
+чтобы не отвергать легитимные не-сэмплированные значения.
 
 ### SecRule exporter
 
@@ -109,7 +119,9 @@ FP-rate с lattice — в `BENCHMARKS.md`.
 2. Прогоняет holdout buffer через matcher'ы
 3. Пишет per-endpoint отчёт в `--coverage-report`: pass / fail counts,
    доминирующая причина отказа (unknown route, content-type miss, regex
-   miss, missing required field, unknown parameter)
+   miss, missing required field, unknown parameter, parameter pollution,
+   distribution anomaly). Матчер зеркалит структурный и распределительный
+   слои, поэтому holdout честно меряет и их false positive
 
 Полезно для тезисной оценки — мерит, насколько строги синтезированные
 правила относительно невидимого, но легитимного трафика того же pcap'а.
@@ -149,11 +161,12 @@ go build ./cmd/wafcurs
 | `-template-min`     | `3`              | минимум sibling-профилей для merge'а в шаблон              |
 | `-coverage-holdout` | `0`              | доля (0..0.5) requests, отложенных для валидации           |
 | `-coverage-report`  | `coverage.txt`   | путь для отчёта (используется при `-coverage-holdout > 0`) |
-| `-engine`           | `lattice`        | inference engine: `lattice` или `rpni`                     |
-| `-rpni-k`           | `2`              | k-tails merge depth (используется при `-engine=rpni`)      |
-| `-rpni-max-samples` | `256`            | per-parameter cap семплов для RPNI (защита от O(n²))       |
+| `-schema`           | `true`           | эмитить структурный слой: allowlist имён + HPP-guard'ы     |
+| `-schema-min-hits`  | `20`             | порог трафика на эндпоинт, ниже — closed-world подавляется |
+| `-dist`             | `false`          | распределительный слой (char-class Markov) для free-text   |
+| `-dist-margin`      | `0.5`            | запас порога аномалии над train-max (выше → меньше FP)     |
 | `-reservoir-size`   | `1024`           | размер Vitter-R reservoir на параметр                      |
-| `-max-distinct`     | `64`             | cap distinct-set для enum-дисквалификации                  |
+| `-max-distinct`     | `16`             | cap distinct-set для enum-дисквалификации                  |
 
 ## Структура проекта
 
@@ -172,11 +185,10 @@ internal/
     pcap/                    gopacket FileSource + tcpassembly driver
     httpparse/               request → ParsedRequest с headers/cookies
     profiler/                in-memory bucket-by-EndpointKey
-    inference/               lattice-based синтез (default)
-      rpni/                  k-tails state-merging (opt-in, -engine=rpni)
+    inference/               typed-token template + schema + distributional синтез
     exporter/                Coraza SecRule emitter
 ARCHITECTURE.md              data-flow diagram + Clean Architecture layers
-BENCHMARKS.md                baseline numbers + lattice-vs-rpni сравнение
+BENCHMARKS.md                baseline numbers + holdout-coverage сравнение
 ```
 
 См. `ARCHITECTURE.md` для диаграммы потоков, модели concurrency и
@@ -188,22 +200,23 @@ BENCHMARKS.md                baseline numbers + lattice-vs-rpni сравнени
 go test ./...
 ```
 
-24 теста в 15 пакетах покрывают: lattice inference (enum / digit / UUID /
-hex / alphanumeric пути + детерминизм), RPNI engine (soundness,
-generalisation на цикличных сэмплах, детерминизм, интеграция через
-`Infer`), path templater (merge'и для slug / hash + порог MinGroupSize),
-извлечение headers & cookies, JSON-флаттенинг с `[*]`-конвенцией,
-каноникализацию content-type'а, компиляцию matcher'ов в coverage
-(шаблонные пути, enum'ы, content-types) и end-to-end smoke test для
-coverage runner'а.
+73 теста в 24 пакетах покрывают: inference (enum / digit / UUID / hex /
+typed-token template + alternation + детерминизм + soundness против
+attack-корпуса + content-aware narrowing + eviction-soundness), структурный
+слой (allowlist имён, HPP), распределительный слой (Markov-аномалии,
+детерминизм, sync char-классов), path templater (merge'и для slug / hash +
+порог MinGroupSize), извлечение headers & cookies, JSON-флаттенинг с
+`[*]`-конвенцией, каноникализацию content-type'а, компиляцию matcher'ов в
+coverage (шаблонные пути, enum'ы, content-types, schema, dist) и end-to-end
+smoke test для coverage runner'а.
 
 ## Статус
 
-Production-grade для пути network → SecRule. Доступны два детерминированных
-inference движка: lattice (default, union-of-char-classes) и RPNI
-(`-engine=rpni`, k-tails state merging). Сравнение FP-rate движков
-описано в `BENCHMARKS.md` и используется как количественная мотивация в
-evaluation-главе тезиса.
+Production-grade для пути network → SecRule. Один детерминированный движок
+синтеза с трёхслойной позитивной моделью: per-value (typed-token template
+∨ class-union), структурный (allowlist имён + HPP) и распределительный
+(char-class Markov для free-text). Holdout-coverage в `BENCHMARKS.md`
+используется как количественная мотивация в evaluation-главе тезиса.
 
 ## Лицензия
 
