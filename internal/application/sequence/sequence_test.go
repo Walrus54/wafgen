@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 func TestLearnerLinearWorkflow(t *testing.T) {

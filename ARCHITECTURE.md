@@ -1,6 +1,6 @@
-# wafcurs — System Architecture
+# wafgen — System Architecture
 
-`wafcurs` synthesizes a Coraza WAF positive-security model (whitelist) from
+`wafgen` synthesizes a Coraza WAF positive-security model (whitelist) from
 captured HTTP traffic. The design is offline, deterministic, and streaming:
 no LLMs, no full-file buffering, no surprises.
 
@@ -38,11 +38,131 @@ the same RAM as a 50 MB one.
 | `domain/port`    | Interfaces (PacketSource, StreamAssembler, RequestExtractor, Profiler, InferenceEngine, Exporter) | only `model`           |
 | `application`    | Pipeline orchestration — wires stages, propagates `ctx`, fans-in/out                              | `port`, `model`        |
 | `infrastructure` | Concrete adapters: gopacket, net/http parsing, regex inference, SecRule emitter                   | external libs + `port` |
-| `cmd/wafcurs`    | CLI flags, dependency injection, signal handling                                                  | everything             |
+| `cmd/wafgen`     | CLI flags, dependency injection, signal handling                                                  | everything             |
 
 Dependencies point inward: `infrastructure` imports `domain`, never the
 reverse. Swapping `gopacket` for a hypothetical `libtins` wrapper means
 writing one new `port.PacketSource` implementation; nothing else changes.
+
+### 2.1 Class diagram (ports, adapters & domain model)
+
+The hexagon: seven `domain/port` interfaces in the centre, concrete
+`infrastructure`/`application` adapters realising them on the outside, and the
+pure `domain/model` data that flows stage to stage. The layered `Engine` carries
+its inference toggles (token-template, schema, Layer C / distributional,
+skeleton, exportable distillation) as configuration.
+
+```mermaid
+classDiagram
+direction LR
+
+class PacketSource {
+  <<interface>>
+  +Packets(ctx) packets
+}
+class StreamAssembler {
+  <<interface>>
+  +Assemble(packets) HTTPRequests
+}
+class RequestExtractor {
+  <<interface>>
+  +Extract(requests) ParsedRequests
+}
+class Profiler {
+  <<interface>>
+  +Profile(parsed) EndpointProfiles
+}
+class PathTemplater {
+  <<interface>>
+  +Template(profiles) EndpointProfiles
+}
+class InferenceEngine {
+  <<interface>>
+  +Infer(EndpointProfile) EndpointRules
+}
+class Exporter {
+  <<interface>>
+  +Export(rules, writer)
+}
+
+class FileSource
+class LiveSource
+class ReaderSource
+class Assembler
+class Extractor
+class InMemoryProfiler
+class Templater
+class SecRuleExporter
+class Engine {
+  +int MaxEnumCardinality
+  +int MaxShapes
+  +bool EmitSchema
+  +bool EmitDist
+  +int DistOrder
+  +bool EmitSkeleton
+  +bool EmitDistRegex
+  +Infer(EndpointProfile) EndpointRules
+}
+
+FileSource ..|> PacketSource
+LiveSource ..|> PacketSource
+ReaderSource ..|> PacketSource
+Assembler ..|> StreamAssembler
+Extractor ..|> RequestExtractor
+InMemoryProfiler ..|> Profiler
+Templater ..|> PathTemplater
+Engine ..|> InferenceEngine
+SecRuleExporter ..|> Exporter
+
+class HTTPRequest
+class ParsedRequest
+class EndpointKey {
+  +string Method
+  +string Endpoint
+}
+class ParameterProfile {
+  +string Name
+  +Values string
+  +CharClass ClassUnion
+  +map Shapes
+  +map Skeletons
+}
+class EndpointProfile {
+  +EndpointKey Key
+  +uint64 Hits
+  +map Parameters
+}
+class Constraint {
+  +ConstraintKind Kind
+  +string Regex
+  +Enum string
+  +CharMarkov Dist
+  +string DistRegex
+}
+class SchemaRules {
+  +map KnownNames
+  +ScalarNames ParamKey
+}
+class EndpointRules {
+  +EndpointKey Key
+  +Constraints Constraint
+  +SchemaRules Schema
+}
+class CharMarkov
+
+HTTPRequest --> ParsedRequest : Extract
+ParsedRequest --> EndpointProfile : Profile
+EndpointProfile *-- EndpointKey
+EndpointProfile *-- "*" ParameterProfile
+EndpointProfile --> EndpointRules : Infer
+EndpointRules *-- "*" Constraint
+EndpointRules *-- "0..1" SchemaRules
+Constraint *-- "0..1" CharMarkov
+
+Engine ..> EndpointProfile : reads
+Engine ..> EndpointRules : writes
+SecRuleExporter ..> EndpointRules : serialises
+```
 
 ## 3. Concurrency Model
 
@@ -58,7 +178,7 @@ writing one new `port.PacketSource` implementation; nothing else changes.
 - **Aggregation** — Profiler holds a single `map[Key]*EndpointProfile`
   guarded by a mutex (or sharded by hash of Method+Path). At input close,
   it drains the map into the rules channel.
-- **Shutdown** — every stage selects on `ctx.Done()`. `cmd/wafcurs` installs
+- **Shutdown** — every stage selects on `ctx.Done()`. `cmd/wafgen` installs
   a SIGINT handler that cancels the root context; channels close cleanly via
   defers, no leaks.
 
@@ -238,9 +358,9 @@ Standard regular-language learners trade off in three axes:
 | ---------------- | ----------------- | ---------------------- | ------------- | ----------- |
 | RPNI (classical) | S⁺ + S⁻           | minimum DFA            | O(\|S\|²)     | yes         |
 | L\*              | membership oracle | minimum DFA            | O(\|Σ\| · n²) | yes         |
-| wafcurs          | positive samples  | layered regex + Markov | O(M), bounded | yes         |
+| wafgen           | positive samples  | layered regex + Markov | O(M), bounded | yes         |
 
-wafcurs is a single streaming path — single-pass, no backtracking, fits
+wafgen is a single streaming path — single-pass, no backtracking, fits
 inside the Go channel pipeline, scales to ~10⁵ req/s on commodity hardware
 (see `BENCHMARKS.md`). Unlike RPNI it needs no negative samples, and unlike
 L\* no membership oracle: it learns only from positive (legitimate) traffic.

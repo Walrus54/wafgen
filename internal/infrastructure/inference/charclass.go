@@ -3,7 +3,7 @@ package inference
 import (
 	"strings"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // The character classification itself lives in the domain (model.CharClass);

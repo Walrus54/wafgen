@@ -11,17 +11,17 @@
 // The rejection rate is the "WAF protection rate" the evaluation chapter
 // reports against. A whitelist that rejects 100% of these payloads while
 // staying within ~50% accept-rate on legitimate holdout traffic is the
-// engineering tradeoff wafcurs commits to.
+// engineering tradeoff wafgen commits to.
 package adversarial_test
 
 import (
 	"context"
 	"testing"
 
-	"github.com/walrus/wafcurs/internal/application/coverage"
-	"github.com/walrus/wafcurs/internal/domain/model"
-	"github.com/walrus/wafcurs/internal/domain/port"
-	"github.com/walrus/wafcurs/internal/infrastructure/inference"
+	"github.com/Walrus54/wafgen/internal/application/coverage"
+	"github.com/Walrus54/wafgen/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/port"
+	"github.com/Walrus54/wafgen/internal/infrastructure/inference"
 )
 
 // payloadCorpus is the canonical bypass list. Categories chosen for breadth,

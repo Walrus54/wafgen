@@ -1,4 +1,4 @@
-# wafcurs adversarial corpus — one payload per line, '#' lines ignored.
+# wafgen adversarial corpus — one payload per line, '#' lines ignored.
 # Each payload is injected by bench-vs-crs into every trained injection point
 # (q/order query, /login form, /api/items JSON, /users/{id} path). Categories
 # span the OWASP Top 10 injection classes plus common evasions, so the

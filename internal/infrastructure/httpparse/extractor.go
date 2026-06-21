@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // Extractor turns *model.HTTPRequest into *model.ParsedRequest. It runs N

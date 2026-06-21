@@ -1,6 +1,6 @@
-# wafcurs + Coraza reverse-proxy demo
+# wafgen + Coraza reverse-proxy demo
 
-Minimal Go reverse-proxy that enforces a `wafcurs`-generated whitelist via
+Minimal Go reverse-proxy that enforces a `wafgen`-generated whitelist via
 [Coraza](https://coraza.io) and adds a per-IP bruteforce detector for
 **templated path families** (the class of attack pure positive-WAF cannot
 distinguish from legitimate traffic on shape alone).
@@ -28,7 +28,7 @@ Requests` without touching Coraza or the backend.
 go run . \
     -listen :9090 \
     -backend http://localhost:9091 \
-    -rules /path/to/wafcurs-whitelist.conf \
+    -rules /path/to/wafgen-whitelist.conf \
     -audit /tmp/audit.log \
     -bruteforce-threshold 15 \
     -bruteforce-window 10s
@@ -46,7 +46,7 @@ Tuned thresholds: `15 distinct paths per 10s`. Measured against the
 | 20-attempt /uploads/{md5}/{file} burst, one IP   |    20 |             0 |                             5 |
 | Documented catchbox exploits (3 distinct shapes) |     3 |             3 |                           N/A |
 
-The bruteforce detector handles the one attack class that wafcurs's
+The bruteforce detector handles the one attack class that wafgen's
 positive whitelist cannot — `exploit_file_creat` brute-forces the
 `/uploads/<md5>/<filename>` template, which is structurally indistinguishable
 from a legitimate file download. Without the detector, an attacker can fire

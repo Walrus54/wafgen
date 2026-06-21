@@ -4,7 +4,7 @@
 // us capture REAL traffic against a real application — a headless-browser
 // crawl for the legitimate training/held-out corpus, or a third-party scanner
 // (sqlmap / nuclei / ZAP) for the attack corpus — without raw packet-capture
-// privileges. The resulting pcap trains wafcurs (cmd/wafcurs -in) and the
+// privileges. The resulting pcap trains wafgen (cmd/wafgen -in) and the
 // requests are replayable against every comparison config.
 //
 //	wafrec -target http://localhost:3000 -addr :8081 -pcap legit-train.pcap
@@ -25,7 +25,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/walrus/wafcurs/internal/testutil/pcapgen"
+	"github.com/Walrus54/wafgen/internal/testutil/pcapgen"
 )
 
 func main() {

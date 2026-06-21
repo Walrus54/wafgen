@@ -10,23 +10,23 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/walrus/wafcurs/internal/application/coverage"
-	"github.com/walrus/wafcurs/internal/application/pipeline"
-	"github.com/walrus/wafcurs/internal/application/sequence"
-	"github.com/walrus/wafcurs/internal/application/templater"
-	"github.com/walrus/wafcurs/internal/domain/model"
-	"github.com/walrus/wafcurs/internal/domain/port"
-	"github.com/walrus/wafcurs/internal/infrastructure/exporter"
-	"github.com/walrus/wafcurs/internal/infrastructure/httpparse"
-	"github.com/walrus/wafcurs/internal/infrastructure/inference"
-	"github.com/walrus/wafcurs/internal/infrastructure/pcap"
-	"github.com/walrus/wafcurs/internal/infrastructure/profiler"
-	"github.com/walrus/wafcurs/internal/logging"
+	"github.com/Walrus54/wafgen/internal/application/coverage"
+	"github.com/Walrus54/wafgen/internal/application/pipeline"
+	"github.com/Walrus54/wafgen/internal/application/sequence"
+	"github.com/Walrus54/wafgen/internal/application/templater"
+	"github.com/Walrus54/wafgen/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/port"
+	"github.com/Walrus54/wafgen/internal/infrastructure/exporter"
+	"github.com/Walrus54/wafgen/internal/infrastructure/httpparse"
+	"github.com/Walrus54/wafgen/internal/infrastructure/inference"
+	"github.com/Walrus54/wafgen/internal/infrastructure/pcap"
+	"github.com/Walrus54/wafgen/internal/infrastructure/profiler"
+	"github.com/Walrus54/wafgen/internal/logging"
 )
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("wafcurs failed", "err", err)
+		slog.Error("wafgen failed", "err", err)
 		os.Exit(1)
 	}
 }
@@ -73,7 +73,7 @@ func run() error {
 	// Write to a sibling temp file and rename on success, so a mid-pipeline
 	// failure can't leave a truncated whitelist.conf in place of the previous
 	// good one.
-	tmp, err := os.CreateTemp(filepath.Dir(*out), ".wafcurs-*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(*out), ".wafgen-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temp output: %w", err)
 	}

@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // inferOne observes each value once into a profile and returns the single

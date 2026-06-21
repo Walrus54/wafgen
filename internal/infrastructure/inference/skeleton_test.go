@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // legitComments is a free-text corpus that genuinely uses injection punctuation

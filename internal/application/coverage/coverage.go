@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // Config tunes the train / validate split and the report sink. Holdout
@@ -477,7 +477,7 @@ func writeReport(w io.Writer, totalPass, totalFail int, stats map[model.Endpoint
 	if total > 0 {
 		pct = 100 * float64(totalPass) / float64(total)
 	}
-	fmt.Fprintf(w, "wafcurs coverage report\n")
+	fmt.Fprintf(w, "wafgen coverage report\n")
 	fmt.Fprintf(w, "=======================\n")
 	fmt.Fprintf(w, "holdout requests: %d\n", total)
 	fmt.Fprintf(w, "accepted:        %d  (%.2f%%)\n", totalPass, pct)

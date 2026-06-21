@@ -1,4 +1,4 @@
-/wafcurs
+/wafgen
 /whitelist.conf
 *.pcap
 *.pcapng

@@ -1,4 +1,4 @@
-# wafcurs — Prioritized Improvement Roadmap
+# wafgen — Prioritized Improvement Roadmap
 
 Цель: поднять **on-surface value-level detection** (распознавание payload-ов в
 параметрах, попадающих в whitelisted endpoint) **без роста false positives на

@@ -1,4 +1,4 @@
-// Package integration drives the full wafcurs pipeline end-to-end against
+// Package integration drives the full wafgen pipeline end-to-end against
 // synthetic pcaps assembled in memory. No libpcap involvement — packets are
 // generated with gopacket/layers and read back via pcapgo, so these tests
 // run on any platform with `go test` alone.
@@ -11,16 +11,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/walrus/wafcurs/internal/application/coverage"
-	"github.com/walrus/wafcurs/internal/application/pipeline"
-	"github.com/walrus/wafcurs/internal/application/templater"
-	"github.com/walrus/wafcurs/internal/domain/port"
-	"github.com/walrus/wafcurs/internal/infrastructure/exporter"
-	"github.com/walrus/wafcurs/internal/infrastructure/httpparse"
-	"github.com/walrus/wafcurs/internal/infrastructure/inference"
-	pcapinfra "github.com/walrus/wafcurs/internal/infrastructure/pcap"
-	"github.com/walrus/wafcurs/internal/infrastructure/profiler"
-	"github.com/walrus/wafcurs/internal/testutil/pcapgen"
+	"github.com/Walrus54/wafgen/internal/application/coverage"
+	"github.com/Walrus54/wafgen/internal/application/pipeline"
+	"github.com/Walrus54/wafgen/internal/application/templater"
+	"github.com/Walrus54/wafgen/internal/domain/port"
+	"github.com/Walrus54/wafgen/internal/infrastructure/exporter"
+	"github.com/Walrus54/wafgen/internal/infrastructure/httpparse"
+	"github.com/Walrus54/wafgen/internal/infrastructure/inference"
+	pcapinfra "github.com/Walrus54/wafgen/internal/infrastructure/pcap"
+	"github.com/Walrus54/wafgen/internal/infrastructure/profiler"
+	"github.com/Walrus54/wafgen/internal/testutil/pcapgen"
 )
 
 // buildPipeline wires every stage against the supplied in-memory pcap bytes
@@ -203,7 +203,7 @@ func TestPipelineCoverageHoldout(t *testing.T) {
 	if err := p.Run(context.Background(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(report.String(), "wafcurs coverage report") {
+	if !strings.Contains(report.String(), "wafgen coverage report") {
 		t.Errorf("coverage report missing header; got:\n%s", report.String())
 	}
 	if !strings.Contains(report.String(), "accepted:") {
