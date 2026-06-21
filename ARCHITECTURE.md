@@ -1,6 +1,6 @@
-# wafcurs — System Architecture
+# wafgen — System Architecture
 
-`wafcurs` synthesizes a Coraza WAF positive-security model (whitelist) from
+`wafgen` synthesizes a Coraza WAF positive-security model (whitelist) from
 captured HTTP traffic. The design is offline, deterministic, and streaming:
 no LLMs, no full-file buffering, no surprises.
 
@@ -38,7 +38,7 @@ the same RAM as a 50 MB one.
 | `domain/port`    | Interfaces (PacketSource, StreamAssembler, RequestExtractor, Profiler, InferenceEngine, Exporter) | only `model`           |
 | `application`    | Pipeline orchestration — wires stages, propagates `ctx`, fans-in/out                              | `port`, `model`        |
 | `infrastructure` | Concrete adapters: gopacket, net/http parsing, regex inference, SecRule emitter                   | external libs + `port` |
-| `cmd/wafcurs`    | CLI flags, dependency injection, signal handling                                                  | everything             |
+| `cmd/wafgen`    | CLI flags, dependency injection, signal handling                                                  | everything             |
 
 Dependencies point inward: `infrastructure` imports `domain`, never the
 reverse. Swapping `gopacket` for a hypothetical `libtins` wrapper means
@@ -58,7 +58,7 @@ writing one new `port.PacketSource` implementation; nothing else changes.
 - **Aggregation** — Profiler holds a single `map[Key]*EndpointProfile`
   guarded by a mutex (or sharded by hash of Method+Path). At input close,
   it drains the map into the rules channel.
-- **Shutdown** — every stage selects on `ctx.Done()`. `cmd/wafcurs` installs
+- **Shutdown** — every stage selects on `ctx.Done()`. `cmd/wafgen` installs
   a SIGINT handler that cancels the root context; channels close cleanly via
   defers, no leaks.
 
@@ -238,9 +238,9 @@ Standard regular-language learners trade off in three axes:
 | ---------------- | ----------------- | ---------------------- | ------------- | ----------- |
 | RPNI (classical) | S⁺ + S⁻           | minimum DFA            | O(\|S\|²)     | yes         |
 | L\*              | membership oracle | minimum DFA            | O(\|Σ\| · n²) | yes         |
-| wafcurs          | positive samples  | layered regex + Markov | O(M), bounded | yes         |
+| wafgen          | positive samples  | layered regex + Markov | O(M), bounded | yes         |
 
-wafcurs is a single streaming path — single-pass, no backtracking, fits
+wafgen is a single streaming path — single-pass, no backtracking, fits
 inside the Go channel pipeline, scales to ~10⁵ req/s on commodity hardware
 (see `BENCHMARKS.md`). Unlike RPNI it needs no negative samples, and unlike
 L\* no membership oracle: it learns only from positive (legitimate) traffic.

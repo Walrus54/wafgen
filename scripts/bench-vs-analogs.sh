@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Comparative evaluation: wafcurs vs OWASP CRS (paranoia 1..4) vs a hybrid.
+# Comparative evaluation: wafgen vs OWASP CRS (paranoia 1..4) vs a hybrid.
 #
 # Methodology (this is what makes the table defensible in the thesis):
-#   1. Train wafcurs on a synthetic pcap  (seed=TRAIN_SEED).
+#   1. Train wafgen on a synthetic pcap  (seed=TRAIN_SEED).
 #   2. Build a HELD-OUT legit set from the SAME distribution but a DIFFERENT
 #      seed (seed=LEGIT_SEED) — measures generalisation, not memorisation.
 #   3. Inject a broad attack corpus into the trained endpoints and run legit +
@@ -26,8 +26,8 @@ LEGIT="${BENCH_DIR}/legit-holdout-${LEGIT_N}-${LEGIT_SEED}.tsv"
 ATTACKS="${BENCH_DIR}/attacks.txt"
 REPORT="${BENCH_DIR}/vs-analogs-${REQUESTS}.txt"
 
-WAFCURS_BIN="${BENCH_DIR}/wafcurs"
-GENPCAP_BIN="${BENCH_DIR}/wafcurs-genpcap"
+WAFCURS_BIN="${BENCH_DIR}/wafgen"
+GENPCAP_BIN="${BENCH_DIR}/wafgen-genpcap"
 BENCH_BIN="${BENCH_DIR}/bench-vs-crs"
 
 mkdir -p "${BENCH_DIR}"
@@ -38,8 +38,8 @@ if [[ "${TRAIN_SEED}" == "${LEGIT_SEED}" ]]; then
 fi
 
 echo "==> building binaries"
-go build -o "${WAFCURS_BIN}" ./cmd/wafcurs
-go build -o "${GENPCAP_BIN}" ./cmd/wafcurs-genpcap
+go build -o "${WAFCURS_BIN}" ./cmd/wafgen
+go build -o "${GENPCAP_BIN}" ./cmd/wafgen-genpcap
 go build -o "${BENCH_BIN}"   ./cmd/bench-vs-crs
 
 if [[ ! -s "${PCAP}" ]]; then
@@ -50,7 +50,7 @@ fi
 echo "==> generating ${LEGIT_N} held-out legit requests (seed=${LEGIT_SEED})"
 "${GENPCAP_BIN}" --out "${LEGIT}" --requests "${LEGIT_N}" --seed "${LEGIT_SEED}" --format lines
 
-echo "==> training wafcurs whitelist"
+echo "==> training wafgen whitelist"
 "${WAFCURS_BIN}" --in "${PCAP}" --out "${WHITELIST}" >/dev/null
 
 echo "==> running comparative evaluation"

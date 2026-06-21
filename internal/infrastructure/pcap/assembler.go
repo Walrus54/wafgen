@@ -9,7 +9,7 @@ import (
 	"github.com/google/gopacket/layers"
 	"github.com/google/gopacket/tcpassembly"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // Assemble fans incoming packets into tcpassembly and emits one

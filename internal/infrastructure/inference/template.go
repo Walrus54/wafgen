@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // The token-template stage is the core of the engine: it groups observed values

@@ -33,10 +33,10 @@ import (
 
 	corazahttp "github.com/corazawaf/coraza/v3/http"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
-	"github.com/walrus/wafcurs/internal/infrastructure/corazaconf"
-	"github.com/walrus/wafcurs/internal/infrastructure/inference"
-	"github.com/walrus/wafcurs/internal/infrastructure/pcap"
+	"github.com/Walrus54/wafgen/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/infrastructure/corazaconf"
+	"github.com/Walrus54/wafgen/internal/infrastructure/inference"
+	"github.com/Walrus54/wafgen/internal/infrastructure/pcap"
 )
 
 // attack is one on-surface injection: a clone of a legit template with a single
@@ -62,7 +62,7 @@ func main() {
 
 func run() error {
 	var (
-		rules     = flag.String("rules", "", "wafcurs whitelist.conf (trained on the matching surface)")
+		rules     = flag.String("rules", "", "wafgen whitelist.conf (trained on the matching surface)")
 		legitPcap = flag.String("legit", "", "pcap of legitimate requests, used as on-surface templates")
 		bpf       = flag.String("bpf", "tcp", "BPF filter applied to the pcap")
 		host      = flag.String("host", "", "override Host header (empty keeps the captured one)")

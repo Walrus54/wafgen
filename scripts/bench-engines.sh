@@ -10,15 +10,15 @@ REQUESTS="${REQUESTS:-50000}"
 SEED="${SEED:-1}"
 BENCH_DIR="${BENCH_DIR:-bench}"
 PCAP="${BENCH_DIR}/${REQUESTS}-${SEED}.pcap"
-WAFCURS_BIN="${BENCH_DIR}/wafcurs"
-GENPCAP_BIN="${BENCH_DIR}/wafcurs-genpcap"
+WAFCURS_BIN="${BENCH_DIR}/wafgen"
+GENPCAP_BIN="${BENCH_DIR}/wafgen-genpcap"
 HOLDOUT="${HOLDOUT:-0.2}"
 
 mkdir -p "${BENCH_DIR}"
 
 echo "==> building binaries"
-go build -o "${WAFCURS_BIN}"  ./cmd/wafcurs
-go build -o "${GENPCAP_BIN}" ./cmd/wafcurs-genpcap
+go build -o "${WAFCURS_BIN}"  ./cmd/wafgen
+go build -o "${GENPCAP_BIN}" ./cmd/wafgen-genpcap
 
 if [[ ! -s "${PCAP}" ]]; then
     echo "==> generating ${REQUESTS}-request pcap (seed=${SEED}) into ${PCAP}"

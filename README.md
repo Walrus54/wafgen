@@ -1,6 +1,6 @@
-# wafcurs
+# wafgen
 
-`wafcurs` — CLI-инструмент, который синтезирует **позитивную модель безопасности**
+`wafgen` — CLI-инструмент, который синтезирует **позитивную модель безопасности**
 (whitelist) для [Coraza WAF](https://coraza.io) из захваченного HTTP-трафика.
 На входе — `.pcap` с чистым трафиком позади reverse proxy, на выходе —
 `whitelist.conf` со строгими `SecRule`-директивами для каждого эндпоинта.
@@ -130,7 +130,7 @@ Templater группирует профили по `(Method, SegmentCount)`, ж�
 
 ```
 sudo apt install libpcap-dev    # gopacket/pcap — cgo-обёртка
-go build ./cmd/wafcurs
+go build ./cmd/wafgen
 ```
 
 Протестировано на Go 1.22+, Linux. Другие платформы должны работать, если
@@ -139,10 +139,10 @@ go build ./cmd/wafcurs
 ## Использование
 
 ```
-./wafcurs -in capture.pcap -out whitelist.conf
+./wafgen -in capture.pcap -out whitelist.conf
 
 # с подкрученным templating'ом для редкого трафика и 20% holdout
-./wafcurs -in capture.pcap \
+./wafgen -in capture.pcap \
           -out whitelist.conf \
           -template-min 5 \
           -coverage-holdout 0.2 \
@@ -171,7 +171,7 @@ go build ./cmd/wafcurs
 ## Структура проекта
 
 ```
-cmd/wafcurs/                 CLI entrypoint, парсинг флагов, DI wiring
+cmd/wafgen/                 CLI entrypoint, парсинг флагов, DI wiring
 internal/
   domain/
     model/                   pure data: HTTPRequest, EndpointProfile, …

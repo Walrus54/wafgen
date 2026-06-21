@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // ConstraintLeaks reports whether a single value constraint admits at least one

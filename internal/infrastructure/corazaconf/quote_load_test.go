@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
-	"github.com/walrus/wafcurs/internal/infrastructure/exporter"
+	"github.com/Walrus54/wafgen/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/infrastructure/exporter"
 )
 
 // TestCorazaLoadsQuoteBearingRegex guards a real parse hazard: a free-text
@@ -48,7 +48,7 @@ func TestCorazaLoadsQuoteBearingRegex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := Build("wafcurs", path); err != nil {
+	if _, err := Build("wafgen", path); err != nil {
 		t.Fatalf("Coraza failed to load quote-bearing whitelist: %v\n--- conf ---\n%s", err, buf.String())
 	}
 }

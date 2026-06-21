@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // Templater merges EndpointProfiles whose paths differ only in segments that

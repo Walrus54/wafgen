@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 func TestMatcherTemplatePath(t *testing.T) {
@@ -158,7 +158,7 @@ func TestRunnerEndToEnd(t *testing.T) {
 	if err := r.Validate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), "wafcurs coverage report") {
+	if !strings.Contains(buf.String(), "wafgen coverage report") {
 		t.Errorf("expected report header, got %q", buf.String())
 	}
 }

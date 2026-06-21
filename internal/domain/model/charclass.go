@@ -34,7 +34,7 @@ const (
 )
 
 // injPunct is the set of printable-ASCII punctuation that carries injection
-// meaning across the attack classes wafcurs defends (XSS, SQLi, command, template,
+// meaning across the attack classes wafgen defends (XSS, SQLi, command, template,
 // LDAP/NoSQL, traversal). Splitting these out of the catch-all ClassPrintable
 // bucket lets the regex renderer admit benign punctuation a field actually used
 // without simultaneously opening the metacharacters it never did.

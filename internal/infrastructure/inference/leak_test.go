@@ -3,7 +3,7 @@ package inference
 import (
 	"testing"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 func TestConstraintLeaks(t *testing.T) {

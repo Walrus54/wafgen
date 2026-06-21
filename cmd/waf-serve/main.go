@@ -20,13 +20,13 @@ import (
 
 	corazahttp "github.com/corazawaf/coraza/v3/http"
 
-	"github.com/walrus/wafcurs/internal/infrastructure/corazaconf"
+	"github.com/Walrus54/wafgen/internal/infrastructure/corazaconf"
 )
 
 func main() {
 	var (
-		config = flag.String("config", "wafcurs", "comparison config: baseline|wafcurs|crs-pl1..4|both")
-		rules  = flag.String("rules", "", "wafcurs whitelist.conf (required for wafcurs/both)")
+		config = flag.String("config", "wafgen", "comparison config: baseline|wafgen|crs-pl1..4|both")
+		rules  = flag.String("rules", "", "wafgen whitelist.conf (required for wafgen/both)")
 		addr   = flag.String("addr", ":8080", "listen address")
 	)
 	flag.Parse()

@@ -30,9 +30,9 @@ import (
 
 	corazahttp "github.com/corazawaf/coraza/v3/http"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
-	"github.com/walrus/wafcurs/internal/infrastructure/corazaconf"
-	"github.com/walrus/wafcurs/internal/infrastructure/pcap"
+	"github.com/Walrus54/wafgen/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/infrastructure/corazaconf"
+	"github.com/Walrus54/wafgen/internal/infrastructure/pcap"
 )
 
 func main() {
@@ -43,7 +43,7 @@ func main() {
 
 func run() error {
 	var (
-		whitelist  = flag.String("rules", "", "wafcurs whitelist.conf (trained on the matching pcap)")
+		whitelist  = flag.String("rules", "", "wafgen whitelist.conf (trained on the matching pcap)")
 		legitPcap  = flag.String("legit", "", "held-out legit traffic pcap")
 		attackPcap = flag.String("attack", "", "attack traffic pcap (third-party scanner capture)")
 		bpf        = flag.String("bpf", "tcp", "BPF filter applied to both pcaps")

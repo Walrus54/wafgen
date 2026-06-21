@@ -101,7 +101,7 @@ converges back to the regex baseline. Full grid in `bench/field/field-curve.csv`
 | P1-7 denormalisation          | encoded subset of the attack set on every field                            |
 | P2-8 i18n                     | add a Cyrillic/CJK corpus as a new field                                   |
 
-**Conclusion.** wafcurs is tight on structured fields and inherently leaky on
+**Conclusion.** wafgen is tight on structured fields and inherently leaky on
 free text; Layer C narrows but does not close the free-text gap at zero FP. The
 honest headline is the curve, not a single percentage.
 
@@ -140,7 +140,7 @@ On-surface SVDR (payload injected only into `q`; path/headers/UA kept legit):
 | config               | legit accept | SVDR (q)           |
 | -------------------- | ------------ | ------------------ |
 | baseline (no WAF)    | 1/1          | 0/26 = 0.0%        |
-| **wafcurs**          | 1/1          | **26/26 = 100.0%** |
+| **wafgen**          | 1/1          | **26/26 = 100.0%** |
 | CRS PL1              | 1/1          | 21/26 = 80.8%      |
 | CRS PL2              | 1/1          | 24/26 = 92.3%      |
 | CRS PL3 / PL4 / both | 1/1          | 26/26 = 100.0%     |

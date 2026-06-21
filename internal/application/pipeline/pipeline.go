@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"sync"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
-	"github.com/walrus/wafcurs/internal/domain/port"
+	"github.com/Walrus54/wafgen/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/port"
 )
 
 // Pipeline wires every stage together. Adapters are injected so the

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 func observeAll(prof *model.EndpointProfile, name string, src model.ParamSource, values []string) {

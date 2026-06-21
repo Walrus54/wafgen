@@ -1,7 +1,7 @@
 {
-  "name": "wafcurs-legit-crawl",
+  "name": "wafgen-legit-crawl",
   "private": true,
   "version": "1.0.0",
-  "description": "Headless-browser crawl of a real app through wafrec — generates the legitimate endpoint surface for wafcurs training/held-out corpora.",
+  "description": "Headless-browser crawl of a real app through wafrec — generates the legitimate endpoint surface for wafgen training/held-out corpora.",
   "dependencies": { "playwright": "^1.49.0" }
 }
