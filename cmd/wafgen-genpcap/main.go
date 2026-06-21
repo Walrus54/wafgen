@@ -1,4 +1,4 @@
-// wafcurs-genpcap synthesises a realistic-looking HTTP-traffic pcap on disk.
+// wafgen-genpcap synthesises a realistic-looking HTTP-traffic pcap on disk.
 // Used to feed the benchmark harness with reproducible inputs of arbitrary
 // size — same --seed produces byte-identical output across runs.
 package main
@@ -12,7 +12,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/walrus/wafcurs/internal/testutil/pcapgen"
+	"github.com/Walrus54/wafgen/internal/testutil/pcapgen"
 )
 
 func main() {
@@ -125,7 +125,7 @@ func (s sample) raw() []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s %s HTTP/1.1\r\n", s.method, s.target)
 	b.WriteString("Host: bench.example.com\r\n")
-	b.WriteString("User-Agent: wafcurs-bench/1.0\r\n")
+	b.WriteString("User-Agent: wafgen-bench/1.0\r\n")
 	if s.ct != "" {
 		fmt.Fprintf(&b, "Content-Type: %s\r\n", s.ct)
 	}

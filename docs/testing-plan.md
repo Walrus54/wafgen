@@ -1,7 +1,7 @@
-# wafcurs — Testing Plan & Session Handoff
+# wafgen — Testing Plan & Session Handoff
 
 > Этот файл — точка входа для НОВОЙ сессии после `/clear`. Читать вместе с
-> `~/.claude/projects/-home-walrus-wafcurs/memory/MEMORY.md` (особенно
+> `~/.claude/projects/-home-walrus-wafgen/memory/MEMORY.md` (особенно
 > `roadmap-execution`, `real-app-bench-results`, `positive-waf-limits`).
 > Дата: 2026-06-21. Ветка: `feature/inference-soundness`. Ничего не закоммичено.
 
@@ -9,7 +9,7 @@
 
 ## 0. START HERE — состояние в 6 пунктах
 
-1. **wafcurs** — positive-security WAF: учит per-endpoint whitelist из pcap легит-трафика
+1. **wafgen** — positive-security WAF: учит per-endpoint whitelist из pcap легит-трафика
    (enum / regex / integer / token-template / class-union fallback + schema-слой),
    экспортит Coraza SecRule с catch-all default-deny. Сравнивается с OWASP CRS
    (negative/signature).
@@ -50,7 +50,7 @@
 - `internal/infrastructure/inference/leak.go`: `MeasureLeak(rules) LeakReport`,
   `ConstraintLeaks(c)`, `matchableRegex(c)`. Гоняет эмитированный regex/enum через
   `corpus.RejectsAll`. Layer C (Dist) намеренно НЕ учитывается (мерим дыру regex-слоя).
-- Подключено в `cmd/wafcurs/main.go` (tap `leakTap` на канал правил → лог
+- Подключено в `cmd/wafgen/main.go` (tap `leakTap` на канал правил → лог
   `"corpus leak rate"`). Тесты: `leak_test.go`.
 - **Факт:** на Juice Shop leak = 0.0% (595 констрейнтов) — value-слой уже тугой.
 
@@ -89,7 +89,7 @@
 
 ## 3. Критические находки — НЕ повторять ошибки
 
-- НЕ заявлять «wafcurs ловит лучше/хуже CRS» на основе Juice Shop. Поверхность
+- НЕ заявлять «wafgen ловит лучше/хуже CRS» на основе Juice Shop. Поверхность
   вырождена; цифра врёт в любую сторону.
 - НЕ подавать сырой «100% block» как сравнительную метрику (это OOD default-deny
   несуществующих путей; CRS их пропускает к 404 by design).
@@ -208,15 +208,15 @@ P1-6 (семантические типы), P1-7 (encoded-варианты), P2-
 Бинарь-сборка кладётся туда же.
 
 ```bash
-cd ~/wafcurs
+cd ~/wafgen
 OUT=bench/real-app
 SK='(/assets|\.(js|css|png|jpg|jpeg|svg|ico|woff2?|map)$|socket\.io)'
-go build -o $OUT/wafcurs ./cmd/wafcurs
+go build -o $OUT/wafgen ./cmd/wafgen
 go build -o $OUT/wafeval ./cmd/wafeval
 go build -o $OUT/wafeval-surface ./cmd/wafeval-surface
 
 # train (печатает corpus leak rate)
-$OUT/wafcurs -in $OUT/legit-train.pcap -out $OUT/whitelist.conf -log-level info
+$OUT/wafgen -in $OUT/legit-train.pcap -out $OUT/whitelist.conf -log-level info
 
 # raw block (НЕ сравнительная метрика — OOD-инфляция)
 $OUT/wafeval -rules $OUT/whitelist.conf -legit $OUT/legit-holdout.pcap \

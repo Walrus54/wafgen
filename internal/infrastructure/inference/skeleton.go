@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // The structural-fingerprint layer (closed-world skeleton) is the answer to the

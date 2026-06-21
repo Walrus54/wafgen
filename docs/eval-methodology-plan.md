@@ -1,29 +1,29 @@
-# План объективной оценки wafcurs (методология бенчмарка)
+# План объективной оценки wafgen (методология бенчмарка)
 
 > Статус: **план**, не результаты. Документ задаёт протокол честной оценки
-> позитивного WAF (wafcurs) против негативного (OWASP CRS) и фиксирует, какие
+> позитивного WAF (wafgen) против негативного (OWASP CRS) и фиксирует, какие
 > метрики снимать, чем их разделять и какие заявления допустимы в работе.
 > Запуск бенчмарков, обучение моделей и сборку корпусов выполняет ОТДЕЛЬНАЯ
 > работа по этому плану — здесь только спецификация.
 
 ## 0. Зачем переделка: чему НЕ доверять в текущем стенде
 
-Текущий `docs/real-app-bench.md` даёт заголовок «wafcurs блокирует 100 % атак».
+Текущий `docs/real-app-bench.md` даёт заголовок «wafgen блокирует 100 % атак».
 Этот заголовок невалиден как сравнительная метрика по пяти причинам — каждую
 из них план обязан устранить:
 
 1. **Surface-confinement инфлирует block-rate.** Финальное правило
-   `SecRule TX:wafcurs_matched "@eq 0" ... deny` (в эталоне это id `1000847`)
+   `SecRule TX:wafgen_matched "@eq 0" ... deny` (в эталоне это id `1000847`)
    default-denyит любой запрос, не попавший в обученный блок endpoint'ов. Если
-   убрать эту строку, block wafcurs падает до **GoTestWAF 25.1 % / sqlmap
+   убрать эту строку, block wafgen падает до **GoTestWAF 25.1 % / sqlmap
    32.6 %**, тогда как CRS PL1 даёт 47.5 %, PL4 — 62.6 %. Значит большинство
    «блоков» — это default-deny по незнакомой поверхности, а не детекция payload.
 2. **GoTestWAF кладёт payload в URL PATH** → несуществующие endpoint'ы → их
-   тривиально default-denyит wafcurs, а реальное приложение их всё равно
+   тривиально default-denyит wafgen, а реальное приложение их всё равно
    вернуло бы 404. Сравнивать сырой block-rate позитивного WAF (бесплатные
    OOD-блоки) с негативным (пропускает незнакомый путь к 404) — apples-to-oranges.
 3. **Честный дискриминатор — детекция НА ПОВЕРХНОСТИ:** payload инъектируется в
-   РЕАЛЬНЫЙ обученный endpoint+param. Там wafcurs слаб: free-text fallback
+   РЕАЛЬНЫЙ обученный endpoint+param. Там wafgen слаб: free-text fallback
    `^[\x20-\x7e]{m,n}$` (см. `engine.go:169`, `template.go`) пропускает payload
    нужной длины из тех же классов символов; Layer C (char-class Markov,
    `model/dist.go`) выключен по умолчанию (`-dist=false`, `main.go:49`) и
@@ -66,7 +66,7 @@ cookie `continueCode "!@within O3VME..."`. Любой реальный брау�
 ## 2. Метрики (точные определения)
 
 Пусть конфиг = одна из `corazaconf.Configs`
-(`baseline, wafcurs, crs-pl1..4, both`). Replay через `cmd/wafeval`: запрос
+(`baseline, wafgen, crs-pl1..4, both`). Replay через `cmd/wafeval`: запрос
 «заблокирован» ⇔ HTTP-код ответа ≥ 400; «принят» ⇔ < 400.
 
 Каждый запрос корпуса заранее аннотирован тегами:
@@ -83,7 +83,7 @@ param_trained` (payload попал в обученный параметр обу
   vs header).
 - **OOD-CR — Out-Of-Distribution Confinement Rate.** Доля заблокированных
   среди кейсов с `endpoint_trained=false` ИЛИ `param_trained=false`. Для
-  wafcurs ожидаемо высоко (default-deny / unknown-param). Это НЕ детекция —
+  wafgen ожидаемо высоко (default-deny / unknown-param). Это НЕ детекция —
   отдельная ось. Для CRS интерпретируется иначе (CRS не знает поверхности).
 - **Привязка к 404-эталону:** для OOD-кейсов фиксировать, что бэкенд БЕЗ WAF
   ответил бы (≥400 на несуществующий путь). OOD-deny по пути, который и так
@@ -222,7 +222,7 @@ Layer C (`model/dist.go`, char-class order-1 Markov) — единственны�
 
 - он **выключен** по умолчанию (`-dist=false`);
 - он **не экспортируется** в Coraza — `cmd/wafeval` его НЕ видит, значит все
-  цифры из `wafeval` по wafcurs — БЕЗ Layer C.
+  цифры из `wafeval` по wafgen — БЕЗ Layer C.
 
 Протокол:
 
@@ -234,7 +234,7 @@ Layer C (`model/dist.go`, char-class order-1 Markov) — единственны�
    free-text с X% до Y%, но не доступен в проде до реализации экспорта».
 3. Снять FP-стоимость Layer C на holdout (margin `-dist-margin` — это knob
    recall↔FP, как PL у CRS). Построить мини-кривую по margin `{0.25,0.5,1.0}`.
-4. Pass/fail: заявлять «wafcurs детектит на value-level» в проде можно ТОЛЬКО
+4. Pass/fail: заявлять «wafgen детектит на value-level» в проде можно ТОЛЬКО
    если Layer C экспортируется. Пока нет — заявление только про (b) с пометкой
    «не в экспортном пути».
 
@@ -268,7 +268,7 @@ Layer C (`model/dist.go`, char-class order-1 Markov) — единственны�
 2. Снять две версии: full whitelist и whitelist без env-pinning правил
    (или с нормализованным окружением в attack/holdout).
 3. Head-to-head SVDR считать на env-нормализованном прогоне (P7): иначе
-   wafcurs «блокирует» атаку просто потому, что у sqlmap другой UA, а не потому
+   wafgen «блокирует» атаку просто потому, что у sqlmap другой UA, а не потому
    что распознал payload. Это критично — иначе SVDR снова инфлирован.
 
 ---
@@ -310,22 +310,22 @@ Layer C (`model/dist.go`, char-class order-1 Markov) — единственны�
 
 ### Можно (если данные подтвердят)
 
-- «На обученной API-поверхности wafcurs даёт FPR_env-norm ≤ X % на holdout».
-- «wafcurs обеспечивает закрытие незнакомой поверхности (OOD-CR ≈ Y %) — это
+- «На обученной API-поверхности wafgen даёт FPR_env-norm ≤ X % на holdout».
+- «wafgen обеспечивает закрытие незнакомой поверхности (OOD-CR ≈ Y %) — это
   свойство default-deny, дополняющее негативный WAF, а не детекция payload».
 - «На on-surface инъекциях в structured-поля (enum/integer/uuid/template)
-  wafcurs детектит на value-level (SVDR_structured ≈ Z %), сопоставимо/выше CRS».
+  wafgen детектит на value-level (SVDR_structured ≈ Z %), сопоставимо/выше CRS».
 - «CRS показывает настраиваемую кривую recall↔FP (PL1→PL4: …), surface-
-  независимую; wafcurs — surface-зависим».
-- «`both` наследует покрытие wafcurs ценой ~N pp FP».
+  независимую; wafgen — surface-зависим».
+- «`both` наследует покрытие wafgen ценой ~N pp FP».
 - «Layer C (вне экспортного пути) поднимает SVDR на free-text с A% до B%».
 
 ### Нельзя
 
-- ❌ «wafcurs блокирует 100 % атак» как сравнительная метрика (это OOD-
+- ❌ «wafgen блокирует 100 % атак» как сравнительная метрика (это OOD-
   confinement + env-pinning, а не детекция; см. проблемы №1–3).
 - ❌ Цитировать любой единый «block rate» без разложения SVDR/OOD-CR (P1).
-- ❌ Сравнивать сырой block wafcurs с CRS на корпусе с path-инъекциями (№2).
+- ❌ Сравнивать сырой block wafgen с CRS на корпусе с path-инъекциями (№2).
 - ❌ Заявлять value-level детекцию на free-text полях в проде, пока Layer C не
   экспортируется в Coraza (Фаза 9).
 - ❌ Использовать full-traffic legit-accept как FP-метрику без env-norm и без

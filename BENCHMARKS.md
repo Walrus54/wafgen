@@ -11,9 +11,9 @@ evaluation chapter and to surface the scaling behaviour of each stage.
 REQUESTS=200000 ./scripts/bench.sh
 ```
 
-`scripts/bench.sh` builds `wafcurs` and `wafcurs-genpcap`, generates a
+`scripts/bench.sh` builds `wafgen` and `wafgen-genpcap`, generates a
 deterministic pcap under `bench/` if one isn't already cached, then runs
-`wafcurs` end-to-end (including 20% coverage holdout) with `/usr/bin/time -v`.
+`wafgen` end-to-end (including 20% coverage holdout) with `/usr/bin/time -v`.
 Install [`hyperfine`](https://github.com/sharkdp/hyperfine) for warmup +
 multi-run statistics; the script falls back to a single timed run otherwise.
 
@@ -30,7 +30,7 @@ libpcap: 1.10.4
 
 ## Synthetic-pcap properties
 
-`cmd/wafcurs-genpcap` mixes eight endpoint templates with realistic-looking
+`cmd/wafgen-genpcap` mixes eight endpoint templates with realistic-looking
 parameters: enum query strings, numeric / UUID / slug path segments, JSON
 bodies with nested arrays, form-encoded login, plus a couple of static
 routes. Average request size is **~165 bytes** of HTTP payload (so a
@@ -106,17 +106,17 @@ cap holds for 10 K consecutive Observes.
 - `EndpointProfile.Parameters[].Values` — see above; this is the dominant
   memory consumer and the one the thesis evaluation chapter should attack.
 
-## wafcurs vs OWASP Core Rule Set v4 (paranoia 1–4)
+## wafgen vs OWASP Core Rule Set v4 (paranoia 1–4)
 
 `cmd/bench-vs-crs` replays one corpus through seven Coraza
 configurations under a single engine: a pass-through `baseline`, the
-`wafcurs` positive whitelist alone, OWASP CRS v4 at each of its four
+`wafgen` positive whitelist alone, OWASP CRS v4 at each of its four
 paranoia levels (`crs-pl1`…`crs-pl4`, the industry-standard negative
-ruleset), and `both` (wafcurs first, CRS PL1 as fallback).
+ruleset), and `both` (wafgen first, CRS PL1 as fallback).
 
 Two methodology choices make the numbers honest rather than
 self-confirming — earlier revisions of this benchmark reported a
-suspicious "100% block / 0% FP" for wafcurs that was an artefact of
+suspicious "100% block / 0% FP" for wafgen that was an artefact of
 both:
 
 - **Held-out legit set.** The legitimate corpus is generated from the
@@ -125,7 +125,7 @@ both:
   therefore measures generalisation to unseen traffic, not recall of
   memorised training requests.
 - **Injection into trained endpoints.** Each attack payload is injected
-  into endpoints wafcurs actually learned — the `q`/`order` query
+  into endpoints wafgen actually learned — the `q`/`order` query
   params, the `/login` form, the `/api/items` JSON body, and the
   `/users/{id}` path. Injecting into an _unknown_ endpoint would let the
   positive model "block" every attack simply because the path is
@@ -141,7 +141,7 @@ samples. Training pcap = 50 000 requests, seed 1; legit seed 2.
 config      legit accept        attack block
 ----------------------------------------------------
 baseline     3000/3000  100.0%       0/360     0.0%
-wafcurs      3000/3000  100.0%     360/360   100.0%
+wafgen      3000/3000  100.0%     360/360   100.0%
 crs-pl1      2614/3000   87.1%     285/360    79.2%
 crs-pl2      2614/3000   87.1%     336/360    93.3%
 crs-pl3      2614/3000   87.1%     342/360    95.0%
@@ -150,7 +150,7 @@ both         2614/3000   87.1%     360/360   100.0%
 ```
 
 The first honest run of this harness exposed two real gaps in the
-exporter — wafcurs blocked only 248/360 (68.9%), letting two attack
+exporter — wafgen blocked only 248/360 (68.9%), letting two attack
 classes through. Both were fixed (`internal/infrastructure/exporter`),
 and the run above is the post-fix result:
 
@@ -172,15 +172,15 @@ and the run above is the post-fix result:
 Readings for the thesis chapter:
 
 1. **On regular, learnable traffic the positive model dominates.** Once
-   path and JSON values are actually constrained, wafcurs blocks 100% of
+   path and JSON values are actually constrained, wafgen blocks 100% of
    the corpus at **zero** false positives on held-out legitimate traffic,
    while CRS — even at PL1 — blocks ~13% of perfectly valid requests and
-   never exceeds 96% recall. wafcurs rejects anything outside a learned
+   never exceeds 96% recall. wafgen rejects anything outside a learned
    character class, with no attack-specific signature.
 2. **CRS trades false positives for recall**, and recall climbs
    monotonically with paranoia (79%→96%) at a fixed ~13% FP cost on this
    API-shaped traffic — the classic signature-WAF tuning curve.
-3. **The wafcurs result is a ceiling, not a free lunch.** It holds only
+3. **The wafgen result is a ceiling, not a free lunch.** It holds only
    where traffic is regular enough to learn a tight whitelist (the
    benchmark's synthetic API is deliberately so). The two fixes above
    show how easily a positive model degrades to silent pass-through when
@@ -206,20 +206,20 @@ bench-vs-crs -rules whitelist.conf \
 ## Third-party stand: Wallarm GoTestWAF
 
 The comparator above is _in-distribution_: attacks hit the exact endpoints
-wafcurs trained on. To cross-check with an independent, maintained tool and
+wafgen trained on. To cross-check with an independent, maintained tool and
 an external corpus, `scripts/gotestwaf.sh` serves each config as a live
 endpoint (`cmd/waf-serve`) and scans it with
 [GoTestWAF](https://github.com/wallarm/gotestwaf) — the current reference WAF
 assessment tool. Its corpus (OWASP / OWASP-API / community 16–128 KB payloads
 across multiple encoders and placeholders) plus a **true-negative** set of
 legitimate natural-language texts gives both an attack-detection rate and a
-false-positive rate from a source wafcurs never saw.
+false-positive rate from a source wafgen never saw.
 
 ```
 config      attack detect (block/sent)  legit pass (pass/sent)    score
 --------------------------------------------------------------------------------
 baseline    0%      (0/675)             100%   (141/141)          n/a
-wafcurs     100%    (675/675)           0%     (0/141)            75%
+wafgen     100%    (675/675)           0%     (0/141)            75%
 crs-pl1     47.63%  (321/674)           90.78% (128/141)          63.12%
 crs-pl2     57.27%  (386/674)           36.88% (52/141)           66.25%
 crs-pl3     59.35%  (400/674)           26.95% (38/141)           64.29%
@@ -230,16 +230,16 @@ both        100%    (675/675)           0%     (0/141)            75%
 This is the most important methodological point in the whole evaluation: the
 two stands measure opposite regimes, and reading either alone is misleading.
 
-- **In-distribution (the comparator above)** is wafcurs's home turf: traffic
+- **In-distribution (the comparator above)** is wafgen's home turf: traffic
   to trained endpoints with in-class values. There it is 100% block / 0% FP.
 - **Out-of-distribution (GoTestWAF)** hits arbitrary endpoints and
   placeholders the whitelist never learned. A positive model has exactly one
   answer for an unrecognised endpoint — the default-deny catch-all — so it
   blocks **everything**: 100% of attacks _and_ 100% of the legitimate text
-  set (0% legit pass). `both` inherits the same behaviour because wafcurs runs
+  set (0% legit pass). `both` inherits the same behaviour because wafgen runs
   first.
 
-The honest reading: wafcurs's "100% detection" is not signature intelligence —
+The honest reading: wafgen's "100% detection" is not signature intelligence —
 it is a positive model rejecting unknown surface wholesale. That is ideal when
 deployed in front of exactly the application it was trained on, and useless as
 a general-purpose scanner target. CRS, by contrast, traces a clean
@@ -247,21 +247,21 @@ recall↔false-positive curve independent of endpoint: detection climbs
 47.6%→64.1% across PL1→PL4 while the legit-text pass-rate collapses
 90.8%→0%. A signature WAF degrades gracefully on unknown traffic; a positive
 WAF does not degrade, it refuses. The right deployment for each follows
-directly: wafcurs pinned to a known application, CRS (or `both`) wherever the
+directly: wafgen pinned to a known application, CRS (or `both`) wherever the
 traffic surface is open or unknown.
 
 Reproduce:
 
 ```
 ./scripts/gotestwaf.sh          # all configs; installs gotestwaf if absent
-CONFIGS="wafcurs crs-pl2" ./scripts/gotestwaf.sh   # subset
+CONFIGS="wafgen crs-pl2" ./scripts/gotestwaf.sh   # subset
 ```
 
 ## Reproducing the numbers
 
 ```
 # clean build
-go build ./cmd/wafcurs ./cmd/wafcurs-genpcap
+go build ./cmd/wafgen ./cmd/wafgen-genpcap
 
 # 200K-request benchmark (cached pcap reused on rerun)
 REQUESTS=200000 SEED=1 ./scripts/bench.sh

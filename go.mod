@@ -1,4 +1,4 @@
-module github.com/walrus/wafcurs
+module github.com/Walrus54/wafgen
 
 go 1.25.0
 

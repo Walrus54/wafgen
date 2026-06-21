@@ -16,13 +16,13 @@ import (
 // Configs is the fixed comparison set, in display order:
 //
 //	baseline    — SecRuleEngine On, no rules (passes everything; the floor)
-//	wafcurs     — wafcurs-generated positive whitelist only
+//	wafgen     — wafgen-generated positive whitelist only
 //	crs-pl1..4  — OWASP CRS v4 at paranoia levels 1..4 (signature/negative)
-//	both        — wafcurs whitelist first, CRS (PL1) as fallback
-var Configs = []string{"baseline", "wafcurs", "crs-pl1", "crs-pl2", "crs-pl3", "crs-pl4", "both"}
+//	both        — wafgen whitelist first, CRS (PL1) as fallback
+var Configs = []string{"baseline", "wafgen", "crs-pl1", "crs-pl2", "crs-pl3", "crs-pl4", "both"}
 
 // Build assembles a Coraza WAF for the named config. whitelist is the path to
-// a wafcurs whitelist.conf; it is required for the wafcurs and both configs
+// a wafgen whitelist.conf; it is required for the wafgen and both configs
 // and ignored otherwise.
 func Build(mode, whitelist string) (coraza.WAF, error) {
 	cfg := coraza.NewWAFConfig().WithDirectives(`
@@ -43,7 +43,7 @@ SecResponseBodyAccess Off
 	switch {
 	case mode == "baseline":
 		// no rules
-	case mode == "wafcurs":
+	case mode == "wafgen":
 		if whitelist == "" {
 			return nil, fmt.Errorf("config %q requires a whitelist", mode)
 		}
@@ -54,7 +54,7 @@ SecResponseBodyAccess Off
 		if whitelist == "" {
 			return nil, fmt.Errorf("config %q requires a whitelist", mode)
 		}
-		// wafcurs whitelist first (positive), CRS PL1 as fallback (negative).
+		// wafgen whitelist first (positive), CRS PL1 as fallback (negative).
 		// Inline the whitelist as directives — WithRootFS swaps the filesystem
 		// so a second WithDirectivesFromFile would resolve against the embedded
 		// CRS FS, not disk. Inlining sidesteps that.

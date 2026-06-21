@@ -5,7 +5,7 @@
 # ships an up-to-date corpus (OWASP, OWASP-API, community 16/32/128 KB
 # payloads) sent through multiple encoders/placeholders, AND a true-negative
 # (false-positive) set of legitimate natural-language texts. It drives a live
-# HTTP endpoint, so each comparison config (baseline / wafcurs / CRS PL1-4 /
+# HTTP endpoint, so each comparison config (baseline / wafgen / CRS PL1-4 /
 # both) is served by cmd/waf-serve and scanned in turn.
 #
 # Output per config (bench/gotestwaf/<config>/): GoTestWAF html+json reports.
@@ -22,13 +22,13 @@ BENCH_DIR="${BENCH_DIR:-bench}"
 PORT="${PORT:-18080}"
 WORKERS="${WORKERS:-30}"
 SEND_DELAY="${SEND_DELAY:-0}"
-CONFIGS="${CONFIGS:-baseline wafcurs crs-pl1 crs-pl2 crs-pl3 crs-pl4 both}"
+CONFIGS="${CONFIGS:-baseline wafgen crs-pl1 crs-pl2 crs-pl3 crs-pl4 both}"
 
 PCAP="${BENCH_DIR}/${REQUESTS}-${SEED}.pcap"
 WHITELIST="${BENCH_DIR}/whitelist-${REQUESTS}.conf"
 OUT_DIR="${BENCH_DIR}/gotestwaf"
-WAFCURS_BIN="${BENCH_DIR}/wafcurs"
-GENPCAP_BIN="${BENCH_DIR}/wafcurs-genpcap"
+WAFCURS_BIN="${BENCH_DIR}/wafgen"
+GENPCAP_BIN="${BENCH_DIR}/wafgen-genpcap"
 SERVE_BIN="${BENCH_DIR}/waf-serve"
 
 mkdir -p "${BENCH_DIR}" "${OUT_DIR}"
@@ -52,8 +52,8 @@ echo "==> corpus:    ${GTWSRC}/testcases"
 
 # --- build binaries + train the whitelist ------------------------------------
 echo "==> building binaries"
-go build -o "${WAFCURS_BIN}" ./cmd/wafcurs
-go build -o "${GENPCAP_BIN}" ./cmd/wafcurs-genpcap
+go build -o "${WAFCURS_BIN}" ./cmd/wafgen
+go build -o "${GENPCAP_BIN}" ./cmd/wafgen-genpcap
 go build -o "${SERVE_BIN}"   ./cmd/waf-serve
 
 if [[ ! -s "${PCAP}" ]]; then
@@ -61,7 +61,7 @@ if [[ ! -s "${PCAP}" ]]; then
     "${GENPCAP_BIN}" --out "${PCAP}" --requests "${REQUESTS}" --seed "${SEED}"
 fi
 if [[ ! -s "${WHITELIST}" ]]; then
-    echo "==> training wafcurs whitelist"
+    echo "==> training wafgen whitelist"
     "${WAFCURS_BIN}" --in "${PCAP}" --out "${WHITELIST}" >/dev/null
 fi
 

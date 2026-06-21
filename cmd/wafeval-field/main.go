@@ -49,9 +49,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/walrus/wafcurs/internal/application/coverage"
-	"github.com/walrus/wafcurs/internal/domain/model"
-	"github.com/walrus/wafcurs/internal/infrastructure/inference"
+	"github.com/Walrus54/wafgen/internal/application/coverage"
+	"github.com/Walrus54/wafgen/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/infrastructure/inference"
 )
 
 const (

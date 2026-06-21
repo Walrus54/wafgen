@@ -14,7 +14,7 @@
 #   1. Juice Shop in Docker                                  (the application)
 #   2. wafrec records direct q-hits, TRAIN word list  -> legit-q-train.pcap
 #   3. wafrec records direct q-hits, HOLDOUT word list-> legit-q-holdout.pcap
-#   4. wafcurs trains a whitelist from the train pcap
+#   4. wafgen trains a whitelist from the train pcap
 #   5. wafeval-surface injects AttackCorpus into q on the hold-out template
 #      -> SVDR through every Coraza config (regex layer only; no Layer C)
 #
@@ -36,7 +36,7 @@ N_HOLDOUT="${N_HOLDOUT:-200}"
 mkdir -p "${OUT}"
 echo "==> building binaries"
 go build -o "${OUT}/wafrec"          ./cmd/wafrec
-go build -o "${OUT}/wafcurs"         ./cmd/wafcurs
+go build -o "${OUT}/wafgen"         ./cmd/wafgen
 go build -o "${OUT}/wafeval-surface" ./cmd/wafeval-surface
 REC="${OUT}/wafrec"
 
@@ -104,7 +104,7 @@ stop
 
 # --- 4. train ----------------------------------------------------------------
 echo "==> training whitelist on q corpus"
-"${OUT}/wafcurs" -in "${OUT}/legit-q-train.pcap" -out "${OUT}/whitelist-q.conf" -log-level info
+"${OUT}/wafgen" -in "${OUT}/legit-q-train.pcap" -out "${OUT}/whitelist-q.conf" -log-level info
 
 # --- 5. honest on-surface SVDR ----------------------------------------------
 echo

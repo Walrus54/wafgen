@@ -23,7 +23,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // EndpointKey identifies a node in the transition graph. Mirrors
@@ -271,6 +271,6 @@ var _ func(context.Context, <-chan *model.ParsedRequest) <-chan *model.ParsedReq
 
 // fromModel is exported only to keep callers from constructing Graphs
 // against an internal type. Public so the WAF and other tools can
-// translate between the model.EndpointKey used elsewhere in wafcurs
+// translate between the model.EndpointKey used elsewhere in wafgen
 // and the JSON-stable variant used here.
 func FromModel(k model.EndpointKey) EndpointKey { return fromModel(k) }

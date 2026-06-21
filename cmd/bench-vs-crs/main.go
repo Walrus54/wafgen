@@ -4,16 +4,16 @@
 // Configurations:
 //
 //	baseline    — SecRuleEngine On, no rules (passes everything; the floor)
-//	wafcurs     — wafcurs-generated positive whitelist only
+//	wafgen     — wafgen-generated positive whitelist only
 //	crs-pl1..4  — OWASP CRS v4 at paranoia levels 1..4 (signature/negative)
-//	both        — wafcurs whitelist first, CRS (PL1) as fallback
+//	both        — wafgen whitelist first, CRS (PL1) as fallback
 //
 // Methodology notes that make the numbers honest:
 //
 //   - The legit set (-legit) is a HELD-OUT sample: it must be generated from
 //     the same distribution as the training pcap but a different seed, so the
 //     accept-rate is measured on traffic the whitelist never saw. Otherwise
-//     wafcurs trivially accepts 100% (memorisation, not generalisation).
+//     wafgen trivially accepts 100% (memorisation, not generalisation).
 //   - Attack payloads are injected into KNOWN, trained endpoints (the q/order
 //     query params, the /login form, the /api/items JSON body, the /users/{id}
 //     path). Injecting into an unknown endpoint would let the positive model
@@ -23,7 +23,7 @@
 //
 // Inputs:
 //
-//	-rules FILE     wafcurs whitelist.conf (trained on the matching pcap)
+//	-rules FILE     wafgen whitelist.conf (trained on the matching pcap)
 //	-legit FILE     held-out legit requests, TSV: METHOD\tTARGET\tCT\tBODY
 //	-attack FILE    attack payloads, one per line
 //	-host HOST      Host header sent on every request (default bench.example.com)
@@ -44,7 +44,7 @@ import (
 	"strings"
 
 	corazahttp "github.com/corazawaf/coraza/v3/http"
-	"github.com/walrus/wafcurs/internal/infrastructure/corazaconf"
+	"github.com/Walrus54/wafgen/internal/infrastructure/corazaconf"
 )
 
 func main() {
@@ -55,7 +55,7 @@ func main() {
 
 func run() error {
 	var (
-		whitelist = flag.String("rules", "", "wafcurs whitelist.conf")
+		whitelist = flag.String("rules", "", "wafgen whitelist.conf")
 		legitFile = flag.String("legit", "", "held-out legit requests, TSV METHOD\\tTARGET\\tCT\\tBODY")
 		attackF   = flag.String("attack", "", "file of attack payloads, one per line")
 		host      = flag.String("host", "bench.example.com", "Host header for every request")
@@ -196,7 +196,7 @@ func form(rawurl, host, ct, body string) (*http.Request, error) {
 
 func stdHeaders(req *http.Request, host, ct string) {
 	req.Host = host
-	req.Header.Set("User-Agent", "wafcurs-bench/1.0")
+	req.Header.Set("User-Agent", "wafgen-bench/1.0")
 	req.Header.Set("Accept", "*/*")
 	if ct != "" {
 		req.Header.Set("Content-Type", ct)
@@ -270,7 +270,7 @@ func (l legitReq) build(server, host string) (*http.Request, error) {
 	return req, nil
 }
 
-// readLegit parses the TSV legit format produced by `wafcurs-genpcap -format
+// readLegit parses the TSV legit format produced by `wafgen-genpcap -format
 // lines`: METHOD\tTARGET\tCT\tBODY. For backward compatibility a line with no
 // tab is treated as the old space-separated "METHOD URL [BODY]" form.
 func readLegit(path string) ([]legitReq, error) {

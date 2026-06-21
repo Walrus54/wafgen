@@ -1,5 +1,5 @@
 // Minimal reverse-proxy WAF: wraps an HTTP backend with Coraza enforcing a
-// wafcurs-generated whitelist plus a per-IP bruteforce detector for
+// wafgen-generated whitelist plus a per-IP bruteforce detector for
 // templated paths (the inherent blind-spot of positive-only WAFs).
 package main
 
@@ -27,24 +27,24 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/walrus/wafcurs/internal/application/sequence"
-	"github.com/walrus/wafcurs/internal/logging"
+	"github.com/Walrus54/wafgen/internal/application/sequence"
+	"github.com/Walrus54/wafgen/internal/logging"
 )
 
 var (
 	metricRequests = prometheus.NewCounterVec(
-		prometheus.CounterOpts{Name: "wafcurs_requests_total", Help: "HTTP requests handled."},
+		prometheus.CounterOpts{Name: "wafgen_requests_total", Help: "HTTP requests handled."},
 		[]string{"method", "outcome"},
 	)
 	metricDenials = prometheus.NewCounterVec(
-		prometheus.CounterOpts{Name: "wafcurs_denials_total", Help: "Requests denied by some enforcement layer."},
+		prometheus.CounterOpts{Name: "wafgen_denials_total", Help: "Requests denied by some enforcement layer."},
 		[]string{"layer", "shadow"},
 	)
 	metricReloads = prometheus.NewCounter(
-		prometheus.CounterOpts{Name: "wafcurs_reloads_total", Help: "Successful hot reloads."},
+		prometheus.CounterOpts{Name: "wafgen_reloads_total", Help: "Successful hot reloads."},
 	)
 	metricReloadErrors = prometheus.NewCounter(
-		prometheus.CounterOpts{Name: "wafcurs_reload_errors_total", Help: "Failed reload attempts (kept old state)."},
+		prometheus.CounterOpts{Name: "wafgen_reload_errors_total", Help: "Failed reload attempts (kept old state)."},
 	)
 )
 
@@ -59,7 +59,7 @@ func main() {
 	logFile := flag.String("audit", "audit.log", "audit log file (denials)")
 	bfThreshold := flag.Int("bruteforce-threshold", 8, "max distinct values under one templated prefix per window")
 	bfWindow := flag.Duration("bruteforce-window", 10*time.Second, "sliding window for bruteforce detection")
-	seqGraph := flag.String("sequence-graph", "", "JSON file with the learned endpoint transition graph (from wafcurs -sequence-graph); empty disables session-aware enforcement")
+	seqGraph := flag.String("sequence-graph", "", "JSON file with the learned endpoint transition graph (from wafgen -sequence-graph); empty disables session-aware enforcement")
 	shadow := flag.Bool("shadow", false, "shadow mode: log denials but forward the request to the backend anyway (CI / staging)")
 	metricsAddr := flag.String("metrics", "", "Prometheus /metrics listen address, e.g. :9091; empty disables")
 	logLevel := flag.String("log-level", "info", "slog level: debug | info | warn | error")
@@ -334,7 +334,7 @@ func extractSession(r *http.Request) string {
 }
 
 // normalisePath collapses the same high-cardinality segments that the
-// wafcurs stream-normaliser handles (numeric ids, UUIDs, hex hashes),
+// wafgen stream-normaliser handles (numeric ids, UUIDs, hex hashes),
 // so the session-graph keys match endpoint keys produced offline.
 var (
 	numericSegRe = regexp.MustCompile(`^\d+$`)
@@ -373,7 +373,7 @@ var (
 	templateVarRe   = regexp.MustCompile(`\{[^/}]+\}`)
 )
 
-// parseTemplatedPrefixes walks a wafcurs whitelist.conf for endpoint
+// parseTemplatedPrefixes walks a wafgen whitelist.conf for endpoint
 // headers like `# === GET /uploads/{hash}/{key} ===` and returns the
 // fixed-prefix + full-path-regex pair for each. Endpoints without any
 // `{var}` segment aren't bruteforce-prone and are skipped.

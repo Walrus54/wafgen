@@ -3,7 +3,7 @@ package profiler
 import (
 	"context"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/domain/model"
 )
 
 // InMemory aggregates every ParsedRequest in a single map, then flushes one

@@ -13,9 +13,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/walrus/wafcurs/internal/domain/model"
-	"github.com/walrus/wafcurs/internal/infrastructure/httpparse"
-	"github.com/walrus/wafcurs/internal/infrastructure/pcap"
+	"github.com/Walrus54/wafgen/internal/domain/model"
+	"github.com/Walrus54/wafgen/internal/infrastructure/httpparse"
+	"github.com/Walrus54/wafgen/internal/infrastructure/pcap"
 )
 
 func main() {

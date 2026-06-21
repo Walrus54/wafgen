@@ -5,7 +5,7 @@
 # when the training and test traffic share the SAME endpoint surface of a real
 # application, and when neither the legitimate corpus nor the attack corpus is
 # hand-authored by the same party building the model. This harness satisfies
-# both: it trains wafcurs on a headless-browser crawl of Juice Shop (the app
+# both: it trains wafgen on a headless-browser crawl of Juice Shop (the app
 # decides the endpoints), tests false positives on a held-out crawl of the same
 # app, and tests detection with third-party tools (sqlmap on-surface, GoTestWAF
 # broad) — none of the data is written by us.
@@ -13,7 +13,7 @@
 # Pipeline:
 #   1. run Juice Shop in Docker                       (the application)
 #   2. wafrec records a headless-browser crawl -> pcap (legit train + held-out)
-#   3. wafcurs trains a positive whitelist from train pcap
+#   3. wafgen trains a positive whitelist from train pcap
 #   4. wafrec records sqlmap + GoTestWAF -> attack pcaps
 #   5. wafeval replays held-out legit + attacks through 7 Coraza configs
 #
@@ -35,7 +35,7 @@ GTWSRC="$(find "$(go env GOMODCACHE)/github.com/wallarm" -maxdepth 1 -type d -na
 mkdir -p "${OUT}"
 echo "==> building binaries"
 go build -o "${OUT}/wafrec"  ./cmd/wafrec
-go build -o "${OUT}/wafcurs" ./cmd/wafcurs
+go build -o "${OUT}/wafgen" ./cmd/wafgen
 go build -o "${OUT}/wafeval" ./cmd/wafeval
 REC="${OUT}/wafrec"
 
@@ -64,8 +64,8 @@ node scripts/legit-crawl/crawl.js --base "${BASE}" --session holdout --rounds "$
 stop "$pid"
 
 # --- 3. train the whitelist --------------------------------------------------
-echo "==> training wafcurs whitelist"
-"${OUT}/wafcurs" -in "${OUT}/legit-train.pcap" -out "${OUT}/whitelist.conf" -log-level warn
+echo "==> training wafgen whitelist"
+"${OUT}/wafgen" -in "${OUT}/legit-train.pcap" -out "${OUT}/whitelist.conf" -log-level warn
 
 # --- 4. attack corpora -------------------------------------------------------
 echo "==> capturing sqlmap (on-surface SQLi) attack corpus"
