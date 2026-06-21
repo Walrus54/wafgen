@@ -82,13 +82,13 @@ Coraza unmodified.
 
 ### 5.1 Acceptance ladder
 
-The engine traverses four levels, picking the first whose predicate accepts
+The engine traverses five levels, picking the first whose predicate accepts
 every `v ∈ S` and is tighter than the previous one. Let `|distinct(S)|`
 denote the count of distinct values and `ℓ(v)` the byte length of `v`.
 
 1. **Enum.** If `|distinct(S)| ≤ K_enum` (default `K_enum = 8`), emit
-   `c_enum(x) = [x ∈ distinct(S)]`. This is the strictest predicate
-   expressible in our lattice — it accepts a finite literal language.
+   `c_enum(x) = [x ∈ distinct(S)]`. This is the strictest predicate the
+   engine emits — it accepts a finite literal language.
 
 2. **UUID.** Else, if every `v ∈ S` matches the canonical RFC 4122 layout,
    emit the fixed regex `r_uuid` for that grammar.
@@ -97,7 +97,18 @@ denote the count of distinct values and `ℓ(v)` the byte length of `v`.
    emit `^\d{ℓ_min, ℓ_max}$` where `ℓ_min = min_{v ∈ S} ℓ(v)` and
    `ℓ_max = max_{v ∈ S} ℓ(v)`.
 
-4. **Char-class.** Otherwise, build the character-set
+4. **Typed-token template.** Else, tokenise each `v` into maximal runs of
+   one character category (digit / lower / upper / control / non-ASCII)
+   plus single-character punctuation literals, and key it by the resulting
+   _shape_. If the values span ≤ `K_shapes` (default 4) distinct shapes,
+   emit a per-segment regex per shape with `{min,max}` length bounds folded
+   over the group (e.g. `^[A-Z]{2}\d{4}$`), alternated across shapes. This
+   preserves positional structure — fixed prefixes, separators, fixed-width
+   fields — that the class union of level 5 flattens away. The template is
+   only emitted from a _complete_ reservoir sample (no eviction), so
+   sample-tight per-segment bounds can never reject a held-out value.
+
+5. **Char-class fallback.** Otherwise, build the character-set
    `χ(S) = ⋃_{v ∈ S} ⋃_{c ∈ v} class(c)` over the lattice defined below,
    pick the canonical regex `body(χ)` for it, and emit
    `^body(χ){ℓ_min, ℓ_max}$`.
@@ -109,21 +120,25 @@ sets, ordered by set inclusion. The atoms are:
 
 ```
 {0–9},  {a–f},  {g–z},  {A–F},  {G–Z},
-{_},  {-},  {.},  {/},  {+},  {=},  {space},  {printable ASCII \ above}
+{_},  {-},  {.},  {/},  {+},  {=},  {space},
+{printable ASCII \ above},  {C0/C1 control + DEL},  {non-ASCII ≥ 0x80}
 ```
 
 For an observed character `c ∈ Σ`, `class(c) ∈ L` is the unique atom (or
 join of atoms, for the hex digits which belong to both `{a-f}` and
 `{0-9}`-as-hex) containing it. The full character set used by the engine
 is the **join** `χ(S) = ⋁_{c ∈ ⋃ S} class(c)` — that is, the least upper
-bound in `L` of every atom we needed.
+bound in `L` of every atom we needed. The control and non-ASCII atoms are
+kept disjoint deliberately: a non-ASCII (i18n) field renders `[^\x00-\x7f]`
+rather than a blanket `[\s\S]`, so an injection byte (CRLF, NUL) it never
+contained stays excluded.
 
 The mapping `body : L → regex` returns the syntactically tightest regex
 naming the corresponding element. For example
 `χ = {0–9} ∪ {a–f}_as_hex ⇒ body(χ) = [a-f0-9]`,
 `χ = {0–9} ∪ {a–z} ∪ {A–Z} ⇒ body(χ) = [a-zA-Z0-9]`,
-and so on. There are 21 canonical bodies in the current implementation
-(`internal/infrastructure/inference/charclass.go`).
+and so on; the canonical bodies live in
+`internal/infrastructure/inference/charclass.go`.
 
 ### 5.3 Soundness and strictness
 
@@ -132,13 +147,19 @@ trivially accepts every `v ∈ S`:
 
 - Enum: by construction.
 - UUID / Integer: the level is only entered if the regex matches all of `S`.
+- Template: per-segment `{min,max}` bounds are folded over every member of a
+  shape group, so the rendered regex matches each. A match-all belt re-checks
+  the compiled regex against `S` and degrades to level 5 on any miss — the
+  analogue of a state-merging learner's positive-preservation invariant. The
+  bounds are read only from a complete reservoir sample, so eviction cannot
+  silently tighten them below a held-out value's true run length.
 - Char-class: `χ(S)` is the union of every observed character's class, and
   `ℓ_min, ℓ_max` bracket every observed length, so
   `^body(χ){ℓ_min, ℓ_max}$` accepts `S` by definition.
 
-The unit test `TestEngineInfer/*` re-derives this from outside the engine:
-each synthesised regex is compiled and verified to accept every training
-value (`engine_test.go`).
+The unit tests in `template_test.go` re-derive this from outside the engine:
+the `mustMatchAll` helper compiles each synthesised regex and verifies it
+accepts every training value.
 
 **Strictness within the lattice.** Within `L × ℕ × ℕ`, the predicate
 `(χ(S), ℓ_min, ℓ_max)` is the unique least element that still accepts `S`:
@@ -156,22 +177,26 @@ them. The path templater applies a deterministic tie-break on column count
 when multiple segment positions admit the same merge size. End-to-end:
 identical input PCAP → identical EndpointRules → identical bytes from
 the SecRule exporter, across runs and across machines. The
-`TestEngineInferDeterministic` test exercises this by running `Infer`
-twice on the same profile and demanding bit-identical output.
+`TestDeterministicAcrossRuns` test exercises this by running `Infer`
+repeatedly on the same profile and demanding bit-identical output.
 
 ### 5.5 Memory complexity
 
-Per parameter the engine currently keeps every observed value:
-`|ParameterProfile.Values| = |S|`. Aggregate memory is therefore
-`O(Σ_{(e, s, n)} |S(e, s, n)|)`, i.e. linear in the training-corpus size.
+Per parameter the engine keeps a **Vitter-R reservoir** of at most
+`M = ` `-reservoir-size` (default 1024) sampled values, so aggregate memory
+is `O(|endpoints| × |params| × M)` — bounded by configuration regardless of
+input volume.
 
-This is the dominant memory consumer at scale — `BENCHMARKS.md` shows
-~4 KiB per training request at 200 K requests. A reservoir sampler that
-caps `|S|` at `M` (say 1024) per `(e, s, n)` would yield
-`O(|endpoints| × |params| × M)` — bounded by configuration regardless of
-input volume — at the cost of weakening the `ℓ_min / ℓ_max` bounds to
-_approximate_ extrema. Implementation is straightforward (Vitter R) but
-deferred for the thesis evaluation chapter to quantify the accuracy hit.
+Sampling does not weaken soundness, because the statistics the ladder needs
+are folded **online over the whole stream**, not read from the sample:
+`ℓ_min / ℓ_max`, the class union `χ(S)`, and the all-integer / all-UUID
+flags are exact extrema independent of which values the reservoir happened
+to retain. Only the two stages that genuinely need the raw values — the
+typed-token template and the distributional model — read the sample, and
+both are gated on the reservoir being _complete_ (no eviction), degrading to
+the stream-exact fallback otherwise. The distinct-value set for enum
+detection is likewise tracked exactly up to `-max-distinct`, past which the
+parameter is marked overflowed and disqualified from enum.
 
 ### 5.6 False positives, false negatives, and the lattice ceiling
 
@@ -193,41 +218,41 @@ Specifically:
   thesis evaluation chapter quantifies this via the `--coverage-holdout`
   metric — 20% of traffic is reserved at random and replayed against the
   synthesised rules; the FP rate is reported per-endpoint.
-- **Lattice ceiling.** Some legitimate languages — e.g. base64 with
-  variable padding, ISO-8601 timestamps, JWTs — are _regular_ but their
-  natural regex lies outside `L`. The lattice engine falls back to
-  printable ASCII for these, which over-accepts. The alt-engine
-  `infrastructure/inference/rpni` closes this gap via positive-only
-  state merging (PTA + k-tails) and ships behind `-engine=rpni`; both
-  engines remain offline, deterministic, and free of LLM/oracle
-  dependencies. Lattice stays the default because RPNI without an oracle
-  cannot distinguish "cyclic structure worth merging" from "heterogeneous
-  literals" and over-fits on the latter — quantified in §5.7.
+- **Class-union ceiling.** The class-union fallback (level 5) discards
+  positional structure: a value like `AB-1234` collapses to
+  `[A-Z0-9-]{7}`, which over-accepts `1234-AB`. The **typed-token
+  template** (level 4) raises this ceiling for structured fields by keeping
+  per-segment shape and bounds, recovering `^[A-Z]{2}-\d{4}$`. What remains
+  beneath the ceiling are genuinely free-text fields (search, comments)
+  whose regex is irreducibly permissive; for those the optional
+  **distributional layer** (char-class Markov) scores a value's
+  class-transition profile and flags injection payloads structurally unlike
+  the training register. All stages stay offline, deterministic, and free
+  of LLM/oracle dependencies.
 
 ### 5.7 Position relative to grammatical inference
 
 Standard regular-language learners trade off in three axes:
 
-| Algorithm        | Input             | Output               | Memory            | Determinism |
-| ---------------- | ----------------- | -------------------- | ----------------- | ----------- |
-| RPNI (classical) | S⁺ + S⁻           | minimum DFA          | O(\|S\|²)         | yes         |
-| L\*              | membership oracle | minimum DFA          | O(\|Σ\| · n²)     | yes         |
-| wafcurs lattice  | positive samples  | regex in `L × ℕ × ℕ` | O(\|S\|), tunable | yes         |
-| wafcurs rpni     | positive samples  | DFA → regex          | O(\|S\|²), capped | yes         |
+| Algorithm        | Input             | Output                 | Memory        | Determinism |
+| ---------------- | ----------------- | ---------------------- | ------------- | ----------- |
+| RPNI (classical) | S⁺ + S⁻           | minimum DFA            | O(\|S\|²)     | yes         |
+| L\*              | membership oracle | minimum DFA            | O(\|Σ\| · n²) | yes         |
+| wafcurs          | positive samples  | layered regex + Markov | O(M), bounded | yes         |
 
-The lattice engine is the default streaming path — single-pass, no
-backtracking, fits inside the Go channel pipeline, scales to 107 K req/s
-on commodity hardware (see `BENCHMARKS.md`). The rpni engine is the
-opt-in DFA-learning path: positive-only k-tails (no negative samples
-needed) capped at `-rpni-max-samples` per parameter so the per-parameter
-cost stays bounded regardless of corpus size.
+wafcurs is a single streaming path — single-pass, no backtracking, fits
+inside the Go channel pipeline, scales to ~10⁵ req/s on commodity hardware
+(see `BENCHMARKS.md`). Unlike RPNI it needs no negative samples, and unlike
+L\* no membership oracle: it learns only from positive (legitimate) traffic.
+The cost of that is generalisation reach — it cannot invent cyclic DFA
+structure from positive data alone — which is exactly why the model is
+**layered** rather than a single learner: the typed-token template recovers
+fixed-format structure, the schema layer constrains the parameter set, and
+the distributional layer covers free-text, each sound and deterministic.
 
-The "price of streaming / no oracle" is measured directly by running
-both engines on the same pcap with `-coverage-holdout 0.2`:
-`scripts/bench-engines.sh` reports per-engine accept-rate on the held-out
-fraction (legitimate traffic by construction, so rejection = FP). On the
-reference 10K-request corpus the lattice engine accepts 54.95% of
-holdout vs RPNI's 42.23% — the gap is driven by parameters with
-literal-heavy heterogeneous values (e.g. `item-<id>`) where RPNI lacks
-the cyclic structure k-tails needs to generalise. Full discussion in
-`BENCHMARKS.md` § "Lattice vs RPNI on the same corpus".
+The "price of streaming / no oracle" is measured directly with
+`-coverage-holdout 0.2`: 20% of traffic is reserved at random and replayed
+against the synthesised rules (legitimate by construction, so rejection =
+FP). The matcher mirrors all three layers, so the reported per-endpoint FP
+rate reflects the structural and distributional guards too, not just
+per-value regex. Full discussion in `BENCHMARKS.md`.

@@ -17,6 +17,25 @@ import (
 // fragment when scoping rules by URL.
 var pathPlaceholder = regexp.MustCompile(`\{[^/}]+\}`)
 
+// placeholderClass maps every template variable the normaliser and templater
+// can emit to the character class its observed values belong to. Substituting
+// the real class into the endpoint scope guard (instead of the permissive
+// `[^/]+`) turns the path itself into a positive constraint: a segment that
+// doesn't match its learned class fails the guard, so the request matches no
+// whitelisted endpoint and is rejected by the default-deny rule. Without this,
+// path-parameter values carry no constraint and arbitrary payloads injected
+// into `/users/{id}`-style segments pass straight through. Unknown
+// placeholders fall back to `[^/]+` (a single segment of any content).
+var placeholderClass = map[string]string{
+	"{id}":     `\d+`,
+	"{uuid}":   `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`,
+	"{hash}":   `[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}`,
+	"{slug}":   `[a-z0-9]+(?:-[a-z0-9]+)+`,
+	"{key}":    `[A-Za-z0-9_-]+`,
+	"{date}":   `\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?`,
+	"{base64}": `[A-Za-z0-9+/_-]+={0,2}`,
+}
+
 // pathRegex turns a templated endpoint path into an anchored regex suitable
 // for SecRule REQUEST_FILENAME comparisons. Trailing slashes and queries are
 // not part of REQUEST_FILENAME in Coraza, so just bracket with ^...$.
@@ -24,7 +43,12 @@ func pathRegex(p string) string {
 	escaped := regexp.QuoteMeta(p)
 	escaped = strings.ReplaceAll(escaped, `\{`, `{`)
 	escaped = strings.ReplaceAll(escaped, `\}`, `}`)
-	body := pathPlaceholder.ReplaceAllString(escaped, `[^/]+`)
+	body := pathPlaceholder.ReplaceAllStringFunc(escaped, func(ph string) string {
+		if cls, ok := placeholderClass[ph]; ok {
+			return `(?:` + cls + `)`
+		}
+		return `[^/]+`
+	})
 	return `^` + body + `$`
 }
 
@@ -81,6 +105,20 @@ func (s *SecRule) write(dst io.Writer, rules []*model.EndpointRules) error {
 	fmt.Fprintf(w, "SecAction \"id:%d,phase:%d,pass,nolog,setvar:tx.wafcurs_matched=0\"\n\n",
 		id, s.Phase)
 	id++
+
+	// JSON body-processor selection. Coraza only parses a request body into
+	// the ARGS collection once a body processor is selected, and — unlike the
+	// CRS recommended config — a standalone wafcurs whitelist ships no such
+	// rule. Without it every ARGS:json.* constraint silently no-ops and JSON
+	// payloads reach the backend unchecked. Emit one global phase-1 selector
+	// so JSON bodies are parsed wherever the whitelist constrains them.
+	if anyJSON(rules) {
+		fmt.Fprintf(w, "# Parse JSON request bodies so ARGS:json.* constraints below apply.\n")
+		fmt.Fprintf(w, "SecRule REQUEST_HEADERS:Content-Type \"@rx ^application/json\" \"id:%d,phase:1,pass,nolog,ctl:requestBodyProcessor=JSON\"\n\n",
+			id)
+		id++
+	}
+
 	for _, r := range rules {
 		fmt.Fprintf(w, "# === %s %s ===\n", r.Key.Method, r.Key.Endpoint)
 
@@ -124,6 +162,10 @@ func (s *SecRule) write(dst io.Writer, rules []*model.EndpointRules) error {
 			id++
 		}
 
+		// Structural layer first: reject unknown / polluted parameters before
+		// the per-value constraints inspect the ones we do model.
+		id = s.emitSchema(w, r.Schema, r.Key, id)
+
 		for _, c := range r.Constraints {
 			id = s.emitConstraint(w, c, r.Key, id)
 		}
@@ -140,6 +182,72 @@ func (s *SecRule) write(dst io.Writer, rules []*model.EndpointRules) error {
 	return nil
 }
 
+// emitSchema writes the structural (request-shape) guards: an allowlist over
+// ARGS_NAMES (query + form + json) that denies any unmodelled parameter, and an
+// HPP guard per scalar parameter. Header/cookie name sets are deliberately not
+// closed-world — standard protocol headers we never model would FP en masse.
+func (s *SecRule) emitSchema(w *bufio.Writer, sc *model.SchemaRules, key model.EndpointKey, id int) int {
+	if sc == nil {
+		return id
+	}
+	scope := fmt.Sprintf("%s %s", key.Method, escapeMsg(key.Endpoint))
+
+	var frags []string
+	for _, src := range []model.ParamSource{model.ParamQuery, model.ParamForm, model.ParamJSON} {
+		for _, name := range sc.KnownNames[src] {
+			frags = append(frags, argsNameFragment(src, name))
+		}
+	}
+	frags = sortedUnique(frags)
+	if len(frags) > 0 {
+		fmt.Fprintf(w, "SecRule ARGS_NAMES \"!@rx ^(?:%s)$\" \"id:%d,phase:%d,deny,log,msg:'wafcurs: unknown parameter for %s',severity:%s\"\n",
+			strings.Join(frags, "|"), id, s.Phase, scope, s.Severity)
+		id++
+	}
+
+	for _, pk := range sc.ScalarNames {
+		fmt.Fprintf(w, "SecRule &ARGS:%s \"@gt 1\" \"id:%d,phase:%d,deny,log,msg:'wafcurs: parameter pollution on %s for %s',severity:%s\"\n",
+			pk.Name, id, s.Phase, pk.Name, scope, s.Severity)
+		id++
+	}
+	return id
+}
+
+// argsNameFragment renders the ARGS_NAMES regex fragment matching one known
+// parameter, mirroring jsonTarget's Coraza naming (json. prefix, numeric array
+// indices) so the allowlist lines up with how Coraza actually names JSON args.
+func argsNameFragment(src model.ParamSource, name string) string {
+	if src != model.ParamJSON {
+		return regexp.QuoteMeta(name)
+	}
+	if !strings.Contains(name, "[*]") {
+		return `json\.` + regexp.QuoteMeta(name)
+	}
+	parts := strings.Split(name, "[*]")
+	var b strings.Builder
+	b.WriteString(`json\.`)
+	for i, p := range parts {
+		b.WriteString(regexp.QuoteMeta(p))
+		if i < len(parts)-1 {
+			b.WriteString(`\.\d+`)
+		}
+	}
+	return b.String()
+}
+
+func sortedUnique(xs []string) []string {
+	sort.Strings(xs)
+	out := xs[:0]
+	var prev string
+	for i, x := range xs {
+		if i == 0 || x != prev {
+			out = append(out, x)
+			prev = x
+		}
+	}
+	return out
+}
+
 func (s *SecRule) emitConstraint(w *bufio.Writer, c model.Constraint, key model.EndpointKey, id int) int {
 	target := paramTarget(c)
 	msg := fmt.Sprintf("wafcurs: %s violation on %s for %s %s",
@@ -154,7 +262,7 @@ func (s *SecRule) emitConstraint(w *bufio.Writer, c model.Constraint, key model.
 		// Empty-only enums also fall through to @rx ^$ for the same reason.
 		if needsRegexEnum(c.Enum) {
 			fmt.Fprintf(w, "SecRule %s \"!@rx %s\" \"id:%d,phase:%d,deny,log,msg:'%s',severity:%s\"\n",
-				target, regexEnum(c.Enum), id, s.Phase, msg, s.Severity)
+				target, secEscapeRegex(regexEnum(c.Enum)), id, s.Phase, msg, s.Severity)
 			return id + 1
 		}
 		fmt.Fprintf(w, "SecRule %s \"!@within %s\" \"id:%d,phase:%d,deny,log,msg:'%s',severity:%s\"\n",
@@ -166,8 +274,18 @@ func (s *SecRule) emitConstraint(w *bufio.Writer, c model.Constraint, key model.
 			return id
 		}
 		fmt.Fprintf(w, "SecRule %s \"!@rx %s\" \"id:%d,phase:%d,deny,log,msg:'%s',severity:%s\"\n",
-			target, c.Regex, id, s.Phase, msg, s.Severity)
-		return id + 1
+			target, secEscapeRegex(c.Regex), id, s.Phase, msg, s.Severity)
+		id++
+		// Exportable Layer C: deny values carrying a character-class bigram never
+		// seen in legit traffic — the distributional defence the Markov model
+		// cannot express in Coraza. Deny-on-match (no `!`): the positive `!@rx`
+		// above bounds the alphabet, this rejects unseen transitions within it.
+		if c.DistRegex != "" {
+			fmt.Fprintf(w, "SecRule %s \"@rx %s\" \"id:%d,phase:%d,deny,log,msg:'%s (anomalous class transition)',severity:%s\"\n",
+				target, secEscapeRegex(c.DistRegex), id, s.Phase, msg, s.Severity)
+			id++
+		}
+		return id
 
 	case model.ConstraintLength:
 		if c.MaxLen > 0 {
@@ -185,9 +303,7 @@ func paramTarget(c model.Constraint) string {
 	case model.ParamQuery, model.ParamForm:
 		return "ARGS:" + c.ParamName
 	case model.ParamJSON:
-		// Coraza parses JSON request bodies and exposes them via ARGS by
-		// default (with SecRequestBodyAccess On + JSON body processor).
-		return "ARGS:" + c.ParamName
+		return jsonTarget(c.ParamName)
 	case model.ParamHeader:
 		return "REQUEST_HEADERS:" + c.ParamName
 	case model.ParamCookie:
@@ -195,6 +311,55 @@ func paramTarget(c model.Constraint) string {
 	default:
 		return "ARGS:" + c.ParamName
 	}
+}
+
+// jsonTarget maps a flattened JSON parameter name (as produced by the
+// extractor: `name`, `parent.child`, `tags[*]`, `items[*].x`) to the Coraza
+// ARGS selector for that field. Coraza's JSON body processor prefixes every
+// key with `json.` and renders array indices as numeric path segments
+// (`json.tags.0`, `json.tags.1`, …), so:
+//
+//	name        -> ARGS:json.name                 (exact)
+//	parent.child-> ARGS:json.parent.child          (exact)
+//	tags[*]     -> ARGS:/^json\.tags\.\d+$/        (regex: every element)
+//	items[*].x  -> ARGS:/^json\.items\.\d+\.x$/    (regex: every element)
+func jsonTarget(name string) string {
+	if !strings.Contains(name, "[*]") {
+		return "ARGS:json." + name
+	}
+	parts := strings.Split(name, "[*]")
+	var b strings.Builder
+	b.WriteString(`ARGS:/^json\.`)
+	for i, p := range parts {
+		b.WriteString(regexp.QuoteMeta(p))
+		if i < len(parts)-1 {
+			b.WriteString(`\.\d+`)
+		}
+	}
+	b.WriteString(`$/`)
+	return b.String()
+}
+
+// anyJSON reports whether any endpoint declares a JSON content type or carries
+// a JSON-sourced constraint — i.e. whether the whitelist needs the JSON body
+// processor selected for its ARGS:json.* rules to bind.
+func anyJSON(rules []*model.EndpointRules) bool {
+	for _, r := range rules {
+		for _, ct := range r.AllowedContentTypes {
+			if ct == "application/json" {
+				return true
+			}
+		}
+		for _, c := range r.Constraints {
+			if c.Source == model.ParamJSON {
+				return true
+			}
+		}
+		if r.Schema != nil && len(r.Schema.KnownNames[model.ParamJSON]) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // needsRegexEnum is true when any enum value contains whitespace or a
@@ -231,18 +396,24 @@ func regexEnum(values []string) string {
 }
 
 func joinEnum(values []string) string {
-	// @within takes a single space-separated literal list. Spaces inside
-	// values would break the format, so we escape them via percent-encoding —
-	// Coraza applies the same transformation chain to inputs by default.
-	parts := make([]string, 0, len(values))
-	for _, v := range values {
-		parts = append(parts, strings.ReplaceAll(v, " ", "%20"))
-	}
-	return strings.Join(parts, " ")
+	// @within takes a single space-separated literal list. Any value containing
+	// whitespace (or other tokenisation-breaking chars) is routed to @rx by
+	// needsRegexEnum before we get here, so a plain join is safe.
+	return strings.Join(values, " ")
 }
 
 func escapeMsg(s string) string {
 	// SecRule directive bodies are single-quoted, so single quotes inside the
 	// message break parsing. Strip them — they have no semantic value here.
 	return strings.ReplaceAll(s, "'", "")
+}
+
+// secEscapeRegex makes a regex safe to embed in a double-quoted SecRule operator
+// argument. The injection-punctuation character class legitimately contains a
+// double quote ("), which would otherwise close the quoted argument and corrupt
+// the rule; seclang accepts \" for a literal quote. Backslashes are left as-is —
+// Coraza passes regex escapes like \d, \., \[ through to RE2 unchanged, so
+// re-escaping them would break the pattern.
+func secEscapeRegex(s string) string {
+	return strings.ReplaceAll(s, `"`, `\"`)
 }

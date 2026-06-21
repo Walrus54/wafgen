@@ -61,6 +61,80 @@ func TestMatcherCheckContentType(t *testing.T) {
 	}
 }
 
+func TestMatcherSchemaUnknownName(t *testing.T) {
+	rule := &model.EndpointRules{
+		Key: model.EndpointKey{Method: "GET", Endpoint: "/s"},
+		Constraints: []model.Constraint{
+			{Kind: model.ConstraintInteger, ParamName: "id", Source: model.ParamQuery, Regex: `^\d{1,4}$`, Optional: true},
+		},
+		Schema: &model.SchemaRules{
+			KnownNames: map[model.ParamSource][]string{model.ParamQuery: {"id"}},
+		},
+	}
+	m, err := compile(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := &model.ParsedRequest{Method: "GET", RawPath: "/s", Parameters: []model.Parameter{{Name: "id", Value: "1", Source: model.ParamQuery}}}
+	if cause := m.check(ok); cause != "" {
+		t.Errorf("known name should pass, got %q", cause)
+	}
+	// A name outside the allowlist (mass-assignment / hidden-field attack) must
+	// now be counted as a failure — previously invisible to the matcher.
+	bad := &model.ParsedRequest{Method: "GET", RawPath: "/s", Parameters: []model.Parameter{{Name: "is_admin", Value: "1", Source: model.ParamQuery}}}
+	if cause := m.check(bad); !strings.Contains(cause, "unknown parameter") {
+		t.Errorf("expected unknown-parameter rejection, got %q", cause)
+	}
+}
+
+func TestMatcherSchemaHPP(t *testing.T) {
+	rule := &model.EndpointRules{
+		Key: model.EndpointKey{Method: "GET", Endpoint: "/s"},
+		Constraints: []model.Constraint{
+			{Kind: model.ConstraintInteger, ParamName: "id", Source: model.ParamQuery, Regex: `^\d{1,4}$`, Optional: true},
+			{Kind: model.ConstraintRegex, ParamName: "tag", Source: model.ParamQuery, Regex: `^[a-z]$`, Optional: true},
+		},
+		Schema: &model.SchemaRules{
+			KnownNames:  map[model.ParamSource][]string{model.ParamQuery: {"id", "tag"}},
+			ScalarNames: []model.ParamKey{{Source: model.ParamQuery, Name: "id"}},
+		},
+	}
+	m, err := compile(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// "id" stayed scalar in training, so a repeat is parameter pollution.
+	poll := &model.ParsedRequest{Method: "GET", RawPath: "/s", Parameters: []model.Parameter{
+		{Name: "id", Value: "1", Source: model.ParamQuery},
+		{Name: "id", Value: "2", Source: model.ParamQuery},
+	}}
+	if cause := m.check(poll); !strings.Contains(cause, "parameter pollution") {
+		t.Errorf("expected HPP rejection, got %q", cause)
+	}
+	// "tag" was never marked scalar, so repeating it is legitimate multi-value.
+	multi := &model.ParsedRequest{Method: "GET", RawPath: "/s", Parameters: []model.Parameter{
+		{Name: "tag", Value: "a", Source: model.ParamQuery},
+		{Name: "tag", Value: "b", Source: model.ParamQuery},
+	}}
+	if cause := m.check(multi); cause != "" {
+		t.Errorf("non-scalar repeat should pass, got %q", cause)
+	}
+}
+
+func TestMatcherNoSchemaUnchanged(t *testing.T) {
+	// With no schema block the structural layer is inert: an unmodelled param is
+	// still only caught by the pre-existing constraint closed-world, exactly as
+	// before, so low-traffic endpoints replay identically.
+	rule := &model.EndpointRules{Key: model.EndpointKey{Method: "GET", Endpoint: "/s"}}
+	m, err := compile(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.hasSchema {
+		t.Fatal("hasSchema must be false without a SchemaRules block")
+	}
+}
+
 func TestRunnerEndToEnd(t *testing.T) {
 	// Feed a tiny pipeline by hand: parsed requests in, rules in, then Validate.
 	parsed := make(chan *model.ParsedRequest, 4)

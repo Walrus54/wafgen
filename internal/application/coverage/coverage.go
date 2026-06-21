@@ -183,6 +183,24 @@ type compiledMatcher struct {
 	allowCT  map[string]struct{}
 	params   map[paramKey]*paramMatcher
 	required map[paramKey]struct{}
+
+	// Structural (schema) layer, populated only when the rule carried a
+	// SchemaRules block — mirrors the exporter's ARGS_NAMES allowlist and
+	// &ARGS:x @gt 1 HPP guards so holdout replay measures structural false
+	// positives, not just per-value ones.
+	hasSchema bool
+	// nameAllowlistActive is true when the exporter would emit a closed-world
+	// ARGS_NAMES allowlist (i.e. at least one query/form/json name is known).
+	nameAllowlistActive bool
+	// schemaArgs is the allowed bare-name set across query∪form, because Coraza
+	// merges both into ARGS and cannot tell them apart. schemaJSON holds allowed
+	// json paths (matched against the json.<path> ARGS naming).
+	schemaArgs map[string]struct{}
+	schemaJSON map[string]struct{}
+	// hppScalar is the sorted query/form names that stayed scalar in training; a
+	// repeat within one request is parameter pollution. Sorted so a request with
+	// several polluted names reports a deterministic cause.
+	hppScalar []string
 }
 
 type paramKey struct {
@@ -194,6 +212,14 @@ type paramMatcher struct {
 	kind  model.ConstraintKind
 	regex *regexp.Regexp
 	enum  map[string]struct{}
+	// dist is the optional Layer-C distributional model for a permissive
+	// free-text field; non-nil only when inference attached one. Checked after
+	// the regex passes, so it catches in-class payloads the regex leaks.
+	dist *model.CharMarkov
+	// distRegex is the EXPORTABLE distillation of dist: a deny-on-match regex
+	// over unseen class bigrams. It mirrors what the Coraza .conf enforces, so
+	// the coverage matcher's verdict matches the shipped whitelist's.
+	distRegex *regexp.Regexp
 }
 
 type matcherSet struct {
@@ -298,12 +324,57 @@ func compile(r *model.EndpointRules) (*compiledMatcher, error) {
 				pm.regex = re
 			}
 		}
+		pm.dist = c.Dist
+		if c.DistRegex != "" {
+			re, err := regexp.Compile(c.DistRegex)
+			if err != nil {
+				return nil, fmt.Errorf("compile dist-regex %q for %s: %w", c.DistRegex, c.ParamName, err)
+			}
+			pm.distRegex = re
+		}
 		m.params[k] = pm
 		if !c.Optional {
 			m.required[k] = struct{}{}
 		}
 	}
+	compileSchema(m, r.Schema)
 	return m, nil
+}
+
+// compileSchema folds the structural layer into the matcher, mirroring the
+// exporter: query and form known-names collapse into one ARGS set (Coraza can't
+// distinguish them), json names stay separate under their json.<path> naming,
+// and only query/form scalars get an HPP guard (the &ARGS:name counter the
+// exporter emits doesn't reach json.<path> args).
+func compileSchema(m *compiledMatcher, sc *model.SchemaRules) {
+	if sc == nil {
+		return
+	}
+	m.hasSchema = true
+	m.schemaArgs = map[string]struct{}{}
+	for _, n := range sc.KnownNames[model.ParamQuery] {
+		m.schemaArgs[n] = struct{}{}
+	}
+	for _, n := range sc.KnownNames[model.ParamForm] {
+		m.schemaArgs[n] = struct{}{}
+	}
+	m.schemaJSON = map[string]struct{}{}
+	for _, n := range sc.KnownNames[model.ParamJSON] {
+		m.schemaJSON[n] = struct{}{}
+	}
+	m.nameAllowlistActive = len(m.schemaArgs)+len(m.schemaJSON) > 0
+
+	scal := map[string]struct{}{}
+	for _, pk := range sc.ScalarNames {
+		if pk.Source == model.ParamQuery || pk.Source == model.ParamForm {
+			scal[pk.Name] = struct{}{}
+		}
+	}
+	m.hppScalar = make([]string, 0, len(scal))
+	for n := range scal {
+		m.hppScalar = append(m.hppScalar, n)
+	}
+	sort.Strings(m.hppScalar)
 }
 
 func (m *compiledMatcher) check(req *model.ParsedRequest) string {
@@ -311,6 +382,12 @@ func (m *compiledMatcher) check(req *model.ParsedRequest) string {
 		if _, ok := m.allowCT[req.ContentType]; !ok {
 			return "content-type not allowed: " + req.ContentType
 		}
+	}
+	// Structural layer first — the exporter emits the ARGS_NAMES allowlist and
+	// HPP guards ahead of the per-value constraints, so an unknown or polluted
+	// parameter is denied before its value is ever inspected.
+	if cause := m.checkSchema(req); cause != "" {
+		return cause
 	}
 	seen := map[paramKey]struct{}{}
 	for _, p := range req.Parameters {
@@ -330,10 +407,54 @@ func (m *compiledMatcher) check(req *model.ParsedRequest) string {
 				return fmt.Sprintf("regex miss on %s:%s", p.Source, p.Name)
 			}
 		}
+		if pm.distRegex != nil && pm.distRegex.MatchString(p.Value) {
+			return fmt.Sprintf("class-bigram anomaly on %s:%s", p.Source, p.Name)
+		}
+		if pm.dist != nil && pm.dist.Anomalous(p.Value) {
+			return fmt.Sprintf("distribution anomaly on %s:%s", p.Source, p.Name)
+		}
 	}
 	for k := range m.required {
 		if _, ok := seen[k]; !ok {
 			return fmt.Sprintf("missing required %s:%s", k.Source, k.Name)
+		}
+	}
+	return ""
+}
+
+// checkSchema enforces the structural layer the exporter emits: a closed-world
+// ARGS_NAMES allowlist (query∪form bare names plus json.<path> names) and the
+// per-scalar HPP guard. It returns "" when the rule had no schema block, so
+// endpoints below the exporter's traffic threshold replay exactly as before.
+func (m *compiledMatcher) checkSchema(req *model.ParsedRequest) string {
+	if !m.hasSchema {
+		return ""
+	}
+	if m.nameAllowlistActive {
+		for _, p := range req.Parameters {
+			switch p.Source {
+			case model.ParamQuery, model.ParamForm:
+				if _, ok := m.schemaArgs[p.Name]; !ok {
+					return fmt.Sprintf("unknown parameter %q (schema)", p.Name)
+				}
+			case model.ParamJSON:
+				if _, ok := m.schemaJSON[p.Name]; !ok {
+					return fmt.Sprintf("unknown json parameter %q (schema)", p.Name)
+				}
+			}
+		}
+	}
+	if len(m.hppScalar) > 0 {
+		counts := map[string]int{}
+		for _, p := range req.Parameters {
+			if p.Source == model.ParamQuery || p.Source == model.ParamForm {
+				counts[p.Name]++
+			}
+		}
+		for _, name := range m.hppScalar {
+			if counts[name] > 1 {
+				return fmt.Sprintf("parameter pollution on %q (schema)", name)
+			}
 		}
 	}
 	return ""

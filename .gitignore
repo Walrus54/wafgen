@@ -7,6 +7,10 @@
 .idea/
 .vscode/
 .claude/
-/bench/
+/bench/*
+!/bench/attacks.txt
 /bench-vs-crs
+/waf-serve
 /pcap-dump
+audit.log
+.~lock.*#

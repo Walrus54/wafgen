@@ -1,74 +1,60 @@
 package inference
 
-import "unicode"
+import (
+	"strings"
 
-// charClass is the bitmask of character categories seen in a value sample.
-// Each atom is mutually disjoint, so the bit pattern uniquely encodes
-// which slices of the alphabet were actually observed — `[a-f]` only and
-// "saw both [a-f] and [g-z]" are now distinct masks. Earlier revisions
-// OR'd `clsLowerAlpha` onto every a–f character, which made those two
-// states indistinguishable and silently produced `[a-f]` regexes that
-// reject legitimate lowercase values like "book".
-type charClass uint16
-
-const (
-	clsDigit      charClass = 1 << iota
-	clsLowerHex             // [a-f] only
-	clsUpperHex             // [A-F] only
-	clsLowerAlpha           // [g-z] only
-	clsUpperAlpha           // [G-Z] only
-	clsUnderscore
-	clsDash
-	clsDot
-	clsSlash
-	clsPlus
-	clsEquals
-	clsSpace
-	clsPrintable
-	clsOther // anything else (still printable ASCII falls in clsPrintable)
+	"github.com/walrus/wafcurs/internal/domain/model"
 )
 
-func classify(r rune) charClass {
-	switch {
-	case r >= '0' && r <= '9':
-		return clsDigit
-	case r >= 'a' && r <= 'f':
-		return clsLowerHex
-	case r >= 'A' && r <= 'F':
-		return clsUpperHex
-	case r >= 'g' && r <= 'z':
-		return clsLowerAlpha
-	case r >= 'G' && r <= 'Z':
-		return clsUpperAlpha
-	case r == '_':
-		return clsUnderscore
-	case r == '-':
-		return clsDash
-	case r == '.':
-		return clsDot
-	case r == '/':
-		return clsSlash
-	case r == '+':
-		return clsPlus
-	case r == '=':
-		return clsEquals
-	case r == ' ':
-		return clsSpace
-	case unicode.IsPrint(r) && r < 0x80:
-		return clsPrintable
-	default:
-		return clsOther
+// The character classification itself lives in the domain (model.CharClass);
+// these aliases keep regexForClass — the regex-rendering policy — readable
+// without sprinkling `model.` across every atom reference.
+type charClass = model.CharClass
+
+const (
+	clsDigit      = model.ClassDigit
+	clsLowerHex   = model.ClassLowerHex
+	clsUpperHex   = model.ClassUpperHex
+	clsLowerAlpha = model.ClassLowerAlpha
+	clsUpperAlpha = model.ClassUpperAlpha
+	clsUnderscore = model.ClassUnderscore
+	clsDash       = model.ClassDash
+	clsDot        = model.ClassDot
+	clsSlash      = model.ClassSlash
+	clsPlus       = model.ClassPlus
+	clsEquals     = model.ClassEquals
+	clsSpace      = model.ClassSpace
+	clsPrintable  = model.ClassPrintable
+	clsControl    = model.ClassControl
+	clsNonASCII   = model.ClassNonASCII
+	clsInjPunct   = model.ClassInjPunct
+)
+
+// safePunctRunes are the benign printable-ASCII punctuation marks folded into
+// ClassPrintable (none carry injection meaning across the defended attack
+// classes). injPunctRunes are the metacharacters split out into ClassInjPunct.
+// Rendering only the buckets a field actually used is what stops a value that
+// merely contained ':' or ',' from also admitting '<' or "'".
+var (
+	safePunctRunes = []rune{'!', '#', ',', ':', '?', '@', '^', '~'}
+	injPunctRunes  = []rune{'"', '$', '%', '&', '\'', '(', ')', '*', ';', '<', '>', '[', '\\', ']', '`', '{', '|', '}'}
+)
+
+// bracketEscape renders runes for safe inclusion inside a `[...]` class body,
+// backslash-escaping the four characters that are special there.
+func bracketEscape(rs []rune) string {
+	var b strings.Builder
+	for _, r := range rs {
+		switch r {
+		case '\\', ']', '^', '-':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
 	}
+	return b.String()
 }
 
-// classOf returns the union of categories every rune of s belongs to.
-func classOf(s string) charClass {
-	var c charClass
-	for _, r := range s {
-		c |= classify(r)
-	}
-	return c
-}
+func classOf(s string) charClass { return model.ClassOf(s) }
 
 // regexForClass picks the tightest character set covering the bitmask.
 // Specific masks first; falls through to a bracket-expression builder
@@ -108,11 +94,27 @@ func regexForClass(c charClass) string {
 		return `[a-fA-F0-9]`
 	}
 
-	// Anything outside the curated atoms collapses to printable ASCII.
-	if c&(clsPrintable|clsOther) != 0 {
-		return `[\x20-\x7e]`
+	// Wide buckets. The model is a whitelist, so the render must still ACCEPT
+	// the values that set these bits — but we keep them as tight as soundness
+	// allows instead of collapsing to "any byte".
+	//
+	//   - clsNonASCII alone ⇒ `[^\x00-\x7f]`: accepts every multibyte rune but
+	//     excludes ALL ASCII, so CRLF / NUL / '<' can never match here. This is
+	//     the common i18n-field case (Cyrillic / CJK / emoji names).
+	//   - clsControl present, or any wide bucket mixed with printable atoms:
+	//     no tight ASCII-excluding form unions cleanly, so fall back to the
+	//     bounded `[\s\S]` and rely on the length cap. This only triggers when
+	//     control bytes were actually in the training data (rare) or a field
+	//     genuinely mixes prose with non-ASCII.
+	if c&clsControl != 0 {
+		return `[\s\S]`
 	}
-
+	if c&clsNonASCII != 0 {
+		if c == clsNonASCII {
+			return `[^\x00-\x7f]`
+		}
+		return `[\s\S]`
+	}
 	// Generic bracket: widen lower / upper letter ranges based on whether
 	// hex-only or full a-z / A-Z was observed.
 	var set string
@@ -155,6 +157,18 @@ func regexForClass(c charClass) string {
 	}
 	if c&clsSpace != 0 {
 		set += " "
+	}
+	// Punctuation: render only the bucket(s) the field actually used. A value
+	// that contained benign punctuation (',' ':' '@' …) gets ClassPrintable but
+	// NOT ClassInjPunct, so its regex never admits '<' '\'' ';' '(' — the
+	// metacharacters that carry XSS / SQLi / command-injection. Injection
+	// punctuation is rendered only when it was genuinely observed (a true
+	// free-text field), where the distributional layer is the intended defence.
+	if c&clsPrintable != 0 {
+		set += bracketEscape(safePunctRunes)
+	}
+	if c&clsInjPunct != 0 {
+		set += bracketEscape(injPunctRunes)
 	}
 	if set == "" {
 		return `[\x20-\x7e]`

@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"strings"
+	"path/filepath"
 	"syscall"
 
 	"github.com/walrus/wafcurs/internal/application/coverage"
@@ -19,7 +19,6 @@ import (
 	"github.com/walrus/wafcurs/internal/infrastructure/exporter"
 	"github.com/walrus/wafcurs/internal/infrastructure/httpparse"
 	"github.com/walrus/wafcurs/internal/infrastructure/inference"
-	"github.com/walrus/wafcurs/internal/infrastructure/inference/rpni"
 	"github.com/walrus/wafcurs/internal/infrastructure/pcap"
 	"github.com/walrus/wafcurs/internal/infrastructure/profiler"
 	"github.com/walrus/wafcurs/internal/logging"
@@ -30,22 +29,6 @@ func main() {
 		slog.Error("wafcurs failed", "err", err)
 		os.Exit(1)
 	}
-}
-
-func readLines(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			continue
-		}
-		out = append(out, line)
-	}
-	return out, nil
 }
 
 func run() error {
@@ -61,11 +44,10 @@ func run() error {
 		coverageFile  = flag.String("coverage-report", "coverage.txt", "coverage report path (used when -coverage-holdout > 0)")
 		reservoirSize = flag.Int("reservoir-size", model.DefaultReservoirSize, "Vitter-R sample cap per parameter")
 		maxDistinct   = flag.Int("max-distinct", model.DefaultMaxDistinct, "cap on tracked distinct values before enum disqualification")
-		engineName    = flag.String("engine", "lattice", "inference engine: lattice | rpni")
-		rpniK         = flag.Int("rpni-k", 2, "k-tails merge depth (only used when -engine=rpni)")
-		rpniMaxSample = flag.Int("rpni-max-samples", 256, "per-parameter sample cap fed to RPNI (protects O(n²))")
-		rpniAutoNeg   = flag.Int("rpni-auto-negatives", 0, "synthesise N negative samples per parameter; 0 keeps positive-only k-tails behaviour")
-		rpniNegFile   = flag.String("rpni-negatives-file", "", "file with one negative sample per line; appended to AttackCorpus when -rpni-auto-negatives > 0 or used alone otherwise")
+		schema        = flag.Bool("schema", true, "emit the structural layer: allowed-parameter-name set + HPP guards")
+		schemaMinHits = flag.Uint64("schema-min-hits", 20, "per-endpoint request count below which the closed-world parameter set is suppressed (too little traffic to trust)")
+		dist          = flag.Bool("dist", false, "attach a distributional anomaly model (char-class Markov) to permissive free-text fallbacks; enforced by the coverage matcher, not the Coraza export")
+		distMargin    = flag.Float64("dist-margin", 0.5, "distributional threshold margin above the training-max score (higher = fewer false positives, lower recall)")
 		seqOut        = flag.String("sequence-graph", "", "write a session-aware endpoint transition graph (JSON) to this path; empty disables the stage")
 		seqMinCount   = flag.Uint64("sequence-min-count", 2, "drop edges seen fewer than this many times — noise floor for the sequence graph")
 		logLevel      = flag.String("log-level", "info", "slog level: debug | info | warn | error")
@@ -81,35 +63,28 @@ func run() error {
 		return fmt.Errorf("-in and -iface are mutually exclusive")
 	}
 
-	var engine port.InferenceEngine
-	switch *engineName {
-	case "lattice":
-		engine = inference.New()
-	case "rpni":
-		e := &rpni.Engine{K: *rpniK, MaxSamples: *rpniMaxSample, AutoNegatives: *rpniAutoNeg}
-		// AttackCorpus is added when EITHER auto-synthesis is on OR a
-		// user negatives file is supplied — pure positive-only k-tails is
-		// preserved when both knobs are zero.
-		if *rpniAutoNeg > 0 || *rpniNegFile != "" {
-			e.Negatives = append(e.Negatives, rpni.AttackCorpus...)
-		}
-		if *rpniNegFile != "" {
-			extra, err := readLines(*rpniNegFile)
-			if err != nil {
-				return fmt.Errorf("read negatives file: %w", err)
-			}
-			e.Negatives = append(e.Negatives, extra...)
-		}
-		engine = e
-	default:
-		return fmt.Errorf("unknown -engine %q (want: lattice | rpni)", *engineName)
-	}
+	infEngine := inference.New()
+	infEngine.EmitSchema = *schema
+	infEngine.SchemaMinHits = *schemaMinHits
+	infEngine.EmitDist = *dist
+	infEngine.DistMargin = *distMargin
+	var engine port.InferenceEngine = infEngine
 
-	dst, err := os.Create(*out)
+	// Write to a sibling temp file and rename on success, so a mid-pipeline
+	// failure can't leave a truncated whitelist.conf in place of the previous
+	// good one.
+	tmp, err := os.CreateTemp(filepath.Dir(*out), ".wafcurs-*.tmp")
 	if err != nil {
-		return fmt.Errorf("create %q: %w", *out, err)
+		return fmt.Errorf("create temp output: %w", err)
 	}
-	defer dst.Close()
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		tmp.Close()
+		if !committed {
+			os.Remove(tmpName)
+		}
+	}()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -152,6 +127,28 @@ func run() error {
 		p.OnParsedRequests = seqLearner.SplitChannel
 	}
 
+	// Tap the rule stream to measure the corpus-leak rate: the fraction of
+	// value constraints whose regex/enum still admits a canonical attack
+	// payload. This is the value-level detection proxy the product otherwise
+	// has no runtime number for; it does not alter the emitted whitelist.
+	var collected []*model.EndpointRules
+	leakTap := func(ctx context.Context, in <-chan *model.EndpointRules) <-chan *model.EndpointRules {
+		out := make(chan *model.EndpointRules)
+		go func() {
+			defer close(out)
+			for r := range in {
+				collected = append(collected, r)
+				select {
+				case out <- r:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return out
+	}
+	p.OnRules = leakTap
+
 	if *holdout > 0 {
 		reportFile, err := os.Create(*coverageFile)
 		if err != nil {
@@ -170,13 +167,32 @@ func run() error {
 		} else {
 			p.OnParsedRequests = runner.SplitChannel
 		}
-		p.OnRules = runner.CollectRules
+		// Chain: rules → leakTap → coverage collector → exporter.
+		p.OnRules = func(ctx context.Context, in <-chan *model.EndpointRules) <-chan *model.EndpointRules {
+			return runner.CollectRules(ctx, leakTap(ctx, in))
+		}
 		p.AfterExport = runner.Validate
 	}
 
-	if err := p.Run(ctx, dst); err != nil {
+	if err := p.Run(ctx, tmp); err != nil {
 		return err
 	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("flush output: %w", err)
+	}
+	if err := os.Rename(tmpName, *out); err != nil {
+		return fmt.Errorf("finalise %q: %w", *out, err)
+	}
+	committed = true
+
+	if rep := inference.MeasureLeak(collected); rep.Checkable > 0 {
+		slog.Info("corpus leak rate",
+			"leaking_constraints", rep.Leaks,
+			"checkable_constraints", rep.Checkable,
+			"rate", fmt.Sprintf("%.1f%%", rep.Rate()*100),
+			"leaks_with_dist", rep.LeaksWithDist)
+	}
+
 	if seqLearner != nil {
 		if err := seqLearner.WriteFile(*seqOut, *seqMinCount); err != nil {
 			return fmt.Errorf("write sequence graph: %w", err)
